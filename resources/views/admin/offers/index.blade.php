@@ -13,7 +13,6 @@
     </div>
     <div class="d-flex align-items-center gap-2">
         <a class="btn btn-success" href="{{ route('admin.offers.create') }}">Tambah penawaran</a>
-        @include('components.admin-info', ['text' => 'Menambah desain penawaran beserta harga, area layanan, dan gambar.'])
     </div>
 </div>
 <form class="card card-body border-0 shadow-sm mb-3" method="GET">
@@ -88,20 +87,17 @@
                     <td><span class="badge text-bg-{{ $offer->status === 'active' ? 'success' : ($offer->status === 'archived' ? 'secondary' : 'warning') }}">{{ ucfirst($offer->status) }}</span></td>
                     <td class="text-end text-nowrap">
                         <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.offers.edit', $offer) }}">Edit</a>
-                        @include('components.admin-info', ['text' => 'Mengubah desain, harga, area layanan, status, catatan, dan gambar penawaran.'])
                         @if ($offer->status !== 'archived')
                             <form class="d-inline" method="POST" action="{{ route('admin.offers.archive', $offer) }}" onsubmit="return confirm('Arsipkan penawaran ini? Riwayat pesanan tetap disimpan.')">
                                 @csrf
                                 <button class="btn btn-sm btn-outline-danger" type="submit">Arsipkan</button>
                             </form>
-                            @include('components.admin-info', ['text' => 'Mengubah penawaran menjadi arsip tanpa menghapus riwayatnya.'])
                         @endif
                         <form class="d-inline" method="POST" action="{{ route('admin.offers.destroy', $offer) }}" onsubmit="return confirm('Hapus penawaran ini secara permanen? Tindakan ini tidak dapat dibatalkan.')">
                             @csrf
                             @method('DELETE')
                             <button class="btn btn-sm btn-danger" type="submit">Hapus</button>
                         </form>
-                        @include('components.admin-info', ['text' => 'Menghapus permanen penawaran yang tidak memiliki riwayat kutipan pengiriman.'])
                     </td>
                 </tr>
             @empty

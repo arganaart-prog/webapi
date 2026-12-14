@@ -13,25 +13,27 @@
             --admin-ink: #1f2937;
         }
         body {
+            min-height: 100vh;
             color: var(--admin-ink);
-            background:
-                radial-gradient(circle at top right, rgba(25, 135, 84, .08), transparent 28rem),
-                #f4f7f5;
+            background: #f3f5f3;
         }
         .admin-navbar {
-            min-height: 72px;
-            border-bottom: 1px solid rgba(255,255,255,.12);
-            background: linear-gradient(135deg, #16794c, #1d9b63) !important;
-            box-shadow: 0 10px 28px rgba(20,108,67,.14);
+            min-height: 64px;
+            border: 0;
+            background: rgba(255,255,255,.96) !important;
+            box-shadow: 0 1px 0 rgba(31,41,55,.08);
+            backdrop-filter: blur(14px);
         }
+        .admin-navbar .navbar-brand { color: #1f2937 !important; }
         .admin-brand-mark {
             width: 38px;
             height: 38px;
             display: inline-grid;
             place-items: center;
             border-radius: 12px;
-            background: rgba(255,255,255,.16);
-            border: 1px solid rgba(255,255,255,.22);
+            background: #e9f5ef;
+            color: #16794c;
+            border: 0;
         }
         .admin-nav-link {
             display: inline-flex;
@@ -40,15 +42,15 @@
             min-height: 42px;
             padding: 8px 10px;
             border-radius: 12px;
-            color: rgba(255,255,255,.82) !important;
+            color: #69756f !important;
             font-weight: 600;
             text-decoration: none;
             transition: .2s ease;
         }
         .admin-nav-link:hover,
         .admin-nav-link.active {
-            color: #fff !important;
-            background: rgba(255,255,255,.13);
+            color: #16794c !important;
+            background: #edf6f1;
         }
         .admin-main {
             max-width: 1320px;
@@ -62,7 +64,7 @@
             letter-spacing: -.02em;
         }
         .card {
-            border-radius: 18px;
+            border-radius: 16px;
         }
         .card.border-0.shadow-sm,
         .card.card-body {
@@ -154,6 +156,9 @@
         .admin-mobile-menu {
             display: none;
         }
+        .admin-bottom-nav {
+            display: none;
+        }
         @media (max-width: 991.98px) {
             .admin-navbar {
                 min-height: 64px;
@@ -164,41 +169,8 @@
             .admin-desktop-nav {
                 display: none !important;
             }
-            .admin-mobile-menu {
-                display: inline-flex;
-                align-items: center;
-                border: 1px solid rgba(255,255,255,.24);
-                color: #fff;
-                background: rgba(255,255,255,.1);
-            }
-            .admin-mobile-drawer {
-                position: fixed;
-                z-index: 1060;
-                left: 12px;
-                right: 12px;
-                top: 76px;
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 8px;
-                padding: 12px;
-                border: 1px solid rgba(255,255,255,.12);
-                border-radius: 16px;
-                background: #fff;
-                box-shadow: 0 18px 44px rgba(31,41,55,.19);
-            }
-            .admin-mobile-drawer[hidden] {
-                display: none;
-            }
-            .admin-mobile-drawer .admin-nav-link {
-                justify-content: flex-start;
-                color: #3f4a44 !important;
-                background: #f4f7f5;
-            }
-            .admin-mobile-drawer .admin-info-button {
-                margin-left: auto;
-            }
             .admin-main {
-                padding: 18px 12px 32px !important;
+                padding: 18px 12px 92px !important;
             }
             .admin-page-header {
                 padding: 2px 0 14px;
@@ -229,6 +201,86 @@
                 right: 0;
                 background: #fff;
             }
+            .table-responsive table {
+                min-width: 0 !important;
+            }
+            .table-responsive thead {
+                display: none;
+            }
+            .table-responsive tbody {
+                display: grid;
+                gap: 10px;
+                padding: 10px;
+            }
+            .table-responsive tbody tr {
+                display: block;
+                border: 1px solid rgba(31,41,55,.07);
+                border-radius: 14px;
+                background: #fff;
+                box-shadow: 0 6px 18px rgba(31,41,55,.05);
+            }
+            .table-responsive tbody td,
+            .table-responsive tbody td:last-child {
+                position: static;
+                min-width: 0;
+                display: flex;
+                justify-content: space-between;
+                gap: 12px;
+                align-items: center;
+                border: 0;
+                padding: 9px 12px !important;
+                background: transparent;
+            }
+            .table-responsive tbody td:first-child {
+                padding-top: 14px !important;
+                border-radius: 14px 14px 0 0;
+            }
+            .table-responsive tbody td:last-child {
+                justify-content: flex-end;
+                padding-bottom: 14px !important;
+                border-radius: 0 0 14px 14px;
+            }
+            .admin-bottom-nav {
+                position: fixed;
+                z-index: 1050;
+                left: 10px;
+                right: 10px;
+                bottom: 10px;
+                display: grid;
+                grid-template-columns: repeat(5, minmax(0, 1fr));
+                gap: 2px;
+                padding: 7px 5px calc(7px + env(safe-area-inset-bottom));
+                border: 1px solid rgba(31,41,55,.08);
+                border-radius: 18px;
+                background: rgba(255,255,255,.96);
+                box-shadow: 0 12px 34px rgba(31,41,55,.16);
+                backdrop-filter: blur(14px);
+            }
+            .admin-bottom-nav a {
+                min-width: 0;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 2px;
+                min-height: 48px;
+                border-radius: 12px;
+                color: #7a8580;
+                font-size: 10px;
+                font-weight: 700;
+                text-decoration: none;
+            }
+            .admin-bottom-nav a.active {
+                color: #16794c;
+                background: #edf6f1;
+            }
+            .admin-bottom-nav .nav-icon {
+                width: 18px;
+                height: 18px;
+                display: grid;
+                place-items: center;
+                font-size: 14px;
+            }
         }
     </style>
 </head>
@@ -241,49 +293,21 @@
         </a>
         @auth
             <div class="admin-desktop-nav d-flex align-items-center gap-1">
-                <div class="d-flex align-items-center">
-                    <a class="admin-nav-link {{ request()->routeIs('admin.products.*') ? 'active' : '' }}" href="{{ route('admin.products.index') }}">Produk</a>
-                    @include('components.admin-info', ['text' => 'Kelola data produk utama, status katalog, dan penjelasannya.'])
-                </div>
-                <div class="d-flex align-items-center">
-                    <a class="admin-nav-link {{ request()->routeIs('admin.categories.*') ? 'active' : '' }}" href="{{ route('admin.categories.index') }}">Kategori</a>
-                    @include('components.admin-info', ['text' => 'Kelola pengelompokan produk dan urutan tampilannya.'])
-                </div>
-                <div class="d-flex align-items-center">
-                    <a class="admin-nav-link {{ request()->routeIs('admin.partners.*') ? 'active' : '' }}" href="{{ route('admin.partners.index') }}">Mitra</a>
-                    @include('components.admin-info', ['text' => 'Kelola florist mitra, kontak, area layanan, dan status komunikasi.'])
-                </div>
-                <div class="d-flex align-items-center">
-                    <a class="admin-nav-link {{ request()->routeIs('admin.offers.*') ? 'active' : '' }}" href="{{ route('admin.offers.index') }}">Penawaran</a>
-                    @include('components.admin-info', ['text' => 'Kelola desain, harga, area, gambar, dan status penawaran mitra.'])
-                </div>
-                <span class="text-white-50 small d-none d-md-inline">{{ auth()->user()->name }}</span>
+                <a class="admin-nav-link {{ request()->routeIs('admin.dashboard') ? 'active' : '' }}" href="{{ route('admin.dashboard') }}">Beranda</a>
+                <a class="admin-nav-link {{ request()->routeIs('admin.products.*') ? 'active' : '' }}" href="{{ route('admin.products.index') }}">Produk</a>
+                <a class="admin-nav-link {{ request()->routeIs('admin.categories.*') ? 'active' : '' }}" href="{{ route('admin.categories.index') }}">Kategori</a>
+                <a class="admin-nav-link {{ request()->routeIs('admin.partners.*') ? 'active' : '' }}" href="{{ route('admin.partners.index') }}">Mitra</a>
+                <a class="admin-nav-link {{ request()->routeIs('admin.offers.*') ? 'active' : '' }}" href="{{ route('admin.offers.index') }}">Penawaran</a>
+                <span class="text-secondary small d-none d-md-inline ms-2">{{ auth()->user()->name }}</span>
                 <form method="POST" action="{{ route('admin.logout') }}">
                     @csrf
-                    <button class="btn btn-sm btn-outline-light" type="submit">Keluar</button>
+                    <button class="btn btn-sm btn-outline-secondary" type="submit">Keluar</button>
                 </form>
             </div>
-            <button class="admin-mobile-menu btn" id="admin-mobile-menu" type="button" aria-expanded="false" aria-controls="admin-mobile-drawer">Menu</button>
-            <div class="admin-mobile-drawer" id="admin-mobile-drawer" hidden>
-                <div class="d-flex align-items-center admin-nav-link">
-                    <a class="text-decoration-none text-reset flex-grow-1" href="{{ route('admin.products.index') }}">Produk</a>
-                    @include('components.admin-info', ['text' => 'Kelola data produk utama dan status katalog.'])
-                </div>
-                <div class="d-flex align-items-center admin-nav-link">
-                    <a class="text-decoration-none text-reset flex-grow-1" href="{{ route('admin.categories.index') }}">Kategori</a>
-                    @include('components.admin-info', ['text' => 'Kelola pengelompokan dan urutan kategori.'])
-                </div>
-                <div class="d-flex align-items-center admin-nav-link">
-                    <a class="text-decoration-none text-reset flex-grow-1" href="{{ route('admin.partners.index') }}">Mitra</a>
-                    @include('components.admin-info', ['text' => 'Kelola florist mitra dan area layanannya.'])
-                </div>
-                <div class="d-flex align-items-center admin-nav-link">
-                    <a class="text-decoration-none text-reset flex-grow-1" href="{{ route('admin.offers.index') }}">Penawaran</a>
-                    @include('components.admin-info', ['text' => 'Kelola desain, harga, dan gambar penawaran.'])
-                </div>
-                <form class="d-grid" method="POST" action="{{ route('admin.logout') }}">
+            <div class="admin-mobile-actions d-lg-none">
+                <form method="POST" action="{{ route('admin.logout') }}">
                     @csrf
-                    <button class="btn btn-outline-danger" type="submit">Keluar</button>
+                    <button class="btn btn-sm btn-outline-secondary" type="submit" aria-label="Keluar">Keluar</button>
                 </form>
             </div>
         @endauth
@@ -308,19 +332,18 @@
     @endif
     @yield('content')
 </main>
+@auth
+<nav class="admin-bottom-nav" aria-label="Navigasi admin">
+    <a class="{{ request()->routeIs('admin.dashboard') ? 'active' : '' }}" href="{{ route('admin.dashboard') }}"><span class="nav-icon">⌂</span><span>Beranda</span></a>
+    <a class="{{ request()->routeIs('admin.products.*') ? 'active' : '' }}" href="{{ route('admin.products.index') }}"><span class="nav-icon">▦</span><span>Produk</span></a>
+    <a class="{{ request()->routeIs('admin.categories.*') ? 'active' : '' }}" href="{{ route('admin.categories.index') }}"><span class="nav-icon">≡</span><span>Kategori</span></a>
+    <a class="{{ request()->routeIs('admin.partners.*') ? 'active' : '' }}" href="{{ route('admin.partners.index') }}"><span class="nav-icon">♙</span><span>Mitra</span></a>
+    <a class="{{ request()->routeIs('admin.offers.*') ? 'active' : '' }}" href="{{ route('admin.offers.index') }}"><span class="nav-icon">◆</span><span>Penawaran</span></a>
+</nav>
+@endauth
 <div class="admin-info-popover" id="admin-info-popover" hidden></div>
 <script>
     (() => {
-        const menuButton = document.getElementById('admin-mobile-menu');
-        const menuDrawer = document.getElementById('admin-mobile-drawer');
-        if (menuButton && menuDrawer) {
-            menuButton.addEventListener('click', () => {
-                const isOpen = !menuDrawer.hidden;
-                menuDrawer.hidden = isOpen;
-                menuButton.setAttribute('aria-expanded', String(!isOpen));
-            });
-        }
-
         const popover = document.getElementById('admin-info-popover');
         let activeButton = null;
 

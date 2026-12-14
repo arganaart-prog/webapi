@@ -13,7 +13,6 @@
     </div>
     <div class="d-flex align-items-center gap-2">
         <a class="btn btn-success" href="{{ route('admin.categories.create') }}">Tambah kategori</a>
-        @include('components.admin-info', ['text' => 'Menambah kategori baru dengan nama, slug, urutan, dan status.'])
     </div>
 </div>
 <form class="card card-body border-0 shadow-sm mb-3" method="GET">
@@ -46,20 +45,17 @@
                     <td><span class="badge text-bg-{{ $category->is_active ? 'success' : 'secondary' }}">{{ $category->is_active ? 'Aktif' : 'Nonaktif' }}</span></td>
                     <td class="text-end text-nowrap">
                         <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.categories.edit', $category) }}">Edit</a>
-                        @include('components.admin-info', ['text' => 'Mengubah nama, slug, deskripsi, urutan, atau status kategori.'])
                         @if ($category->is_active)
                             <form class="d-inline" method="POST" action="{{ route('admin.categories.deactivate', $category) }}" onsubmit="return confirm('Nonaktifkan kategori ini? Produk terkait tetap tersimpan.')">
                                 @csrf
                                 <button class="btn btn-sm btn-outline-danger" type="submit">Nonaktifkan</button>
                             </form>
-                            @include('components.admin-info', ['text' => 'Menutup kategori dari katalog tanpa menghapus produk yang menggunakannya.'])
                         @endif
                         <form class="d-inline" method="POST" action="{{ route('admin.categories.destroy', $category) }}" onsubmit="return confirm('Hapus kategori ini secara permanen? Tindakan ini tidak dapat dibatalkan.')">
                             @csrf
                             @method('DELETE')
                             <button class="btn btn-sm btn-danger" type="submit">Hapus</button>
                         </form>
-                        @include('components.admin-info', ['text' => 'Menghapus permanen kategori yang tidak lagi digunakan oleh produk.'])
                     </td>
                 </tr>
             @empty

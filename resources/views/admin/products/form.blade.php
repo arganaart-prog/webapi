@@ -7,7 +7,6 @@
     <a class="text-decoration-none d-inline-flex align-items-center gap-1" href="{{ route('admin.products.index') }}">&larr; Kembali ke produk</a>
     <div class="d-flex align-items-center gap-2 mt-2">
         <h1 class="h3 mb-0">{{ $heading }}</h1>
-        @include('components.admin-info', ['text' => 'Gunakan formulir ini untuk membuat atau memperbarui produk utama dan kata kunci pencariannya.'])
     </div>
 </div>
 <form class="card border-0 shadow-sm" method="POST" action="{{ $action }}">
