@@ -80,6 +80,21 @@ class CategoryManagementController extends Controller
             ->with('success', 'Kategori dinonaktifkan. Produk dan histori tetap tersimpan.');
     }
 
+    public function destroy(Category $category): RedirectResponse
+    {
+        if ($category->products()->exists()) {
+            return redirect()
+                ->route('admin.categories.index')
+                ->with('error', 'Kategori tidak dapat dihapus permanen karena masih digunakan oleh produk.');
+        }
+
+        $category->forceDelete();
+
+        return redirect()
+            ->route('admin.categories.index')
+            ->with('success', 'Kategori berhasil dihapus permanen.');
+    }
+
     /**
      * @return array{name: string, slug?: string, description?: ?string, sort_order?: int, is_active?: bool}
      */

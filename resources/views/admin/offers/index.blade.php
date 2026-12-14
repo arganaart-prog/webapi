@@ -3,12 +3,18 @@
 @section('title', 'Penawaran Mitra')
 
 @section('content')
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+<div class="admin-page-header d-flex flex-wrap justify-content-between align-items-center gap-3">
     <div>
-        <h1 class="h3 mb-1">Penawaran mitra</h1>
+        <div class="d-flex align-items-center gap-2">
+            <h1 class="h3 mb-1">Penawaran mitra</h1>
+            @include('components.admin-info', ['text' => 'Penawaran adalah desain spesifik milik mitra untuk satu produk utama.'])
+        </div>
         <p class="text-secondary mb-0">Setiap desain merupakan penawaran terpisah, termasuk untuk mitra dan produk yang sama.</p>
     </div>
-    <a class="btn btn-success" href="{{ route('admin.offers.create') }}">Tambah penawaran</a>
+    <div class="d-flex align-items-center gap-2">
+        <a class="btn btn-success" href="{{ route('admin.offers.create') }}">Tambah penawaran</a>
+        @include('components.admin-info', ['text' => 'Menambah desain penawaran beserta harga, area layanan, dan gambar.'])
+    </div>
 </div>
 <form class="card card-body border-0 shadow-sm mb-3" method="GET">
     <div class="row g-2 align-items-end">
@@ -82,12 +88,20 @@
                     <td><span class="badge text-bg-{{ $offer->status === 'active' ? 'success' : ($offer->status === 'archived' ? 'secondary' : 'warning') }}">{{ ucfirst($offer->status) }}</span></td>
                     <td class="text-end text-nowrap">
                         <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.offers.edit', $offer) }}">Edit</a>
+                        @include('components.admin-info', ['text' => 'Mengubah desain, harga, area layanan, status, catatan, dan gambar penawaran.'])
                         @if ($offer->status !== 'archived')
                             <form class="d-inline" method="POST" action="{{ route('admin.offers.archive', $offer) }}" onsubmit="return confirm('Arsipkan penawaran ini? Riwayat pesanan tetap disimpan.')">
                                 @csrf
                                 <button class="btn btn-sm btn-outline-danger" type="submit">Arsipkan</button>
                             </form>
+                            @include('components.admin-info', ['text' => 'Mengubah penawaran menjadi arsip tanpa menghapus riwayatnya.'])
                         @endif
+                        <form class="d-inline" method="POST" action="{{ route('admin.offers.destroy', $offer) }}" onsubmit="return confirm('Hapus penawaran ini secara permanen? Tindakan ini tidak dapat dibatalkan.')">
+                            @csrf
+                            @method('DELETE')
+                            <button class="btn btn-sm btn-danger" type="submit">Hapus</button>
+                        </form>
+                        @include('components.admin-info', ['text' => 'Menghapus permanen penawaran yang tidak memiliki riwayat kutipan pengiriman.'])
                     </td>
                 </tr>
             @empty

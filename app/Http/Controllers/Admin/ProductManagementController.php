@@ -5,7 +5,9 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Category;
 use App\Models\Product;
+use App\Models\ProductImage;
 use App\Services\Catalog\CatalogCodeGenerator;
+use App\Services\Catalog\ImageService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -128,6 +130,33 @@ class ProductManagementController extends Controller
         return redirect()
             ->route('admin.products.index')
             ->with('success', 'Produk diarsipkan. Riwayat dan relasi tetap dipertahankan.');
+    }
+
+    public function destroy(Product $product, ImageService $images): RedirectResponse
+    {
+        if ($product->partnerProducts()->exists()
+            || $product->stockRequests()->exists()
+            || $product->orderItems()->exists()) {
+            return redirect()
+                ->route('admin.products.index')
+                ->with('error', 'Produk tidak dapat dihapus permanen karena masih memiliki penawaran, stok, atau riwayat pesanan.');
+        }
+
+        $productImages = ProductImage::query()->where('product_id', $product->id)->get();
+        DB::transaction(function () use ($product, $productImages): void {
+            foreach ($productImages as $image) {
+                $image->delete();
+            }
+            $product->forceDelete();
+        });
+
+        foreach ($productImages as $image) {
+            $images->deleteStoredFileForAdmin($image);
+        }
+
+        return redirect()
+            ->route('admin.products.index')
+            ->with('success', 'Produk berhasil dihapus permanen.');
     }
 
     /**

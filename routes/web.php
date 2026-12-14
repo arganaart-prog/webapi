@@ -28,14 +28,14 @@ Route::post('/admin/logout', [AdminAuthController::class, 'destroy'])
 
 Route::middleware('catalog.admin')->prefix('admin')->name('admin.')->group(function () {
     Route::get('/', [AdminDashboardController::class, 'index'])->name('dashboard');
-    Route::resource('products', ProductManagementController::class)->except(['destroy']);
+    Route::resource('products', ProductManagementController::class);
     Route::post('/products/{product}/archive', [ProductManagementController::class, 'archive'])
         ->name('products.archive');
-    Route::resource('partners', PartnerManagementController::class)->except(['show', 'destroy']);
-    Route::resource('categories', CategoryManagementController::class)->except(['show', 'destroy']);
+    Route::resource('partners', PartnerManagementController::class)->except(['show']);
+    Route::resource('categories', CategoryManagementController::class)->except(['show']);
     Route::post('/categories/{category}/deactivate', [CategoryManagementController::class, 'deactivate'])
         ->name('categories.deactivate');
-    Route::resource('offers', PartnerOfferManagementController::class)->except(['show', 'destroy']);
+    Route::resource('offers', PartnerOfferManagementController::class)->except(['show']);
     Route::post('/offers/{offer}/archive', [PartnerOfferManagementController::class, 'archive'])
         ->name('offers.archive');
     Route::get('/offers/{offer}/reference-image', [PartnerOfferManagementController::class, 'referenceImage'])

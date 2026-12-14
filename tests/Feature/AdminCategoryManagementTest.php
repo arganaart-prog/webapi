@@ -54,6 +54,18 @@ class AdminCategoryManagementTest extends TestCase
         ]);
     }
 
+    public function test_admin_can_permanently_delete_an_unused_category(): void
+    {
+        $admin = $this->createAdmin();
+        $category = Category::factory()->create();
+
+        $this->actingAs($admin)
+            ->delete(route('admin.categories.destroy', $category))
+            ->assertRedirect(route('admin.categories.index'));
+
+        $this->assertDatabaseMissing('categories', ['id' => $category->id]);
+    }
+
     private function createAdmin(): User
     {
         $user = User::factory()->create();

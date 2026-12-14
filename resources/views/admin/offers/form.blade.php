@@ -4,9 +4,12 @@
 
 @section('content')
 @php($serviceAreas = old('service_areas', $offer->service_areas ?? []))
-<div class="mb-4">
-    <a class="text-decoration-none" href="{{ route('admin.offers.index') }}">&larr; Kembali ke penawaran</a>
-    <h1 class="h3 mt-2 mb-0">{{ $heading }}</h1>
+<div class="admin-page-header">
+    <a class="text-decoration-none d-inline-flex align-items-center gap-1" href="{{ route('admin.offers.index') }}">&larr; Kembali ke penawaran</a>
+    <div class="d-flex align-items-center gap-2 mt-2">
+        <h1 class="h3 mb-0">{{ $heading }}</h1>
+        @include('components.admin-info', ['text' => 'Gunakan formulir ini untuk mengatur desain, harga, area, status, dan dua jenis gambar penawaran.'])
+    </div>
 </div>
 <form class="card border-0 shadow-sm" method="POST" action="{{ $action }}" enctype="multipart/form-data">
     @csrf

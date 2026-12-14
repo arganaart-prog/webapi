@@ -3,12 +3,18 @@
 @section('title', 'Produk Utama')
 
 @section('content')
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+<div class="admin-page-header d-flex flex-wrap justify-content-between align-items-center gap-3">
     <div>
-        <h1 class="h3 mb-1">Produk utama</h1>
+        <div class="d-flex align-items-center gap-2">
+            <h1 class="h3 mb-1">Produk utama</h1>
+            @include('components.admin-info', ['text' => 'Produk utama adalah induk katalog. Produk dapat memiliki banyak penawaran desain dari mitra.'])
+        </div>
         <p class="text-secondary mb-0">Produk utama dapat memiliki beberapa penawaran mitra.</p>
     </div>
-    <a class="btn btn-success" href="{{ route('admin.products.create') }}">Tambah produk</a>
+    <div class="d-flex align-items-center gap-2">
+        <a class="btn btn-success" href="{{ route('admin.products.create') }}">Tambah produk</a>
+        @include('components.admin-info', ['text' => 'Menambah produk utama baru beserta kategori dan kata kuncinya.'])
+    </div>
 </div>
 <form class="card card-body border-0 shadow-sm mb-3" method="GET">
     <div class="row g-2 align-items-end">
@@ -54,12 +60,20 @@
                     <td class="text-end text-nowrap">
                         <a class="btn btn-sm btn-outline-secondary" href="{{ route('admin.products.show', $product) }}">Detail</a>
                         <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.products.edit', $product) }}">Edit</a>
+                        @include('components.admin-info', ['text' => 'Mengubah nama, kategori, deskripsi, kata kunci, atau status produk.'])
                         @if ($product->status !== 'archived')
                             <form class="d-inline" method="POST" action="{{ route('admin.products.archive', $product) }}" onsubmit="return confirm('Arsipkan produk ini? Riwayatnya tetap disimpan.')">
                                 @csrf
                                 <button class="btn btn-sm btn-outline-danger" type="submit">Arsipkan</button>
                             </form>
+                            @include('components.admin-info', ['text' => 'Mengubah status menjadi arsip tanpa menghapus riwayat atau relasi produk.'])
                         @endif
+                        <form class="d-inline" method="POST" action="{{ route('admin.products.destroy', $product) }}" onsubmit="return confirm('Hapus produk ini secara permanen? Tindakan ini tidak dapat dibatalkan.')">
+                            @csrf
+                            @method('DELETE')
+                            <button class="btn btn-sm btn-danger" type="submit">Hapus</button>
+                        </form>
+                        @include('components.admin-info', ['text' => 'Menghapus permanen hanya jika produk tidak memiliki penawaran, stok, atau riwayat pesanan.'])
                     </td>
                 </tr>
             @empty

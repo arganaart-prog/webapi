@@ -119,6 +119,31 @@ class PartnerOfferManagementController extends Controller
             ->with('success', 'Penawaran diarsipkan. Riwayat penawaran tetap tersimpan.');
     }
 
+    public function destroy(PartnerProduct $offer, ImageService $images): RedirectResponse
+    {
+        if ($offer->deliveryQuotes()->exists()) {
+            return redirect()
+                ->route('admin.offers.index')
+                ->with('error', 'Penawaran tidak dapat dihapus permanen karena masih memiliki riwayat kutipan pengiriman.');
+        }
+
+        $offerImages = $offer->images()->get();
+        DB::transaction(function () use ($offer, $offerImages): void {
+            foreach ($offerImages as $image) {
+                $image->delete();
+            }
+            $offer->delete();
+        });
+
+        foreach ($offerImages as $image) {
+            $images->deleteStoredFileForAdmin($image);
+        }
+
+        return redirect()
+            ->route('admin.offers.index')
+            ->with('success', 'Penawaran mitra berhasil dihapus permanen.');
+    }
+
     public function deleteImage(
         PartnerProduct $offer,
         int $imageId,

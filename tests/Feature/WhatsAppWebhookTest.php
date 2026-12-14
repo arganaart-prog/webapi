@@ -395,8 +395,8 @@ class WhatsAppWebhookTest extends TestCase
         $this->fakeGraphApi();
         $category = Category::factory()->create(['name' => 'Bunga Papan']);
         $product = Product::factory()->for($category)->create([
-            'code' => 'FG-BP-WED-001',
-            'name' => 'Bunga Papan Wedding',
+            'code' => 'FG-BP-DUKA-001',
+            'name' => 'Bunga Papan Duka Cita',
         ]);
         $this->createPublishedPartnerOffer($product, '+6281234567891', true);
         $catalogEvent = $this->createEvent('wamid.occasion-catalog-1', 'message', [
@@ -412,7 +412,7 @@ class WhatsAppWebhookTest extends TestCase
         $occasionEvent = $this->createEvent('wamid.occasion-answer-1', 'message', [
             'phone' => '+6281234567890',
             'contact_name' => 'Pelanggan',
-            'body' => 'Untuk pernikahan',
+            'body' => 'Untuk duka cita',
             'message_type' => 'text',
             'message' => ['id' => 'wamid.occasion-answer-1', 'type' => 'text'],
         ]);
@@ -420,7 +420,7 @@ class WhatsAppWebhookTest extends TestCase
         $this->runJob($occasionEvent);
 
         $context = Conversation::firstOrFail()->context_data;
-        $this->assertSame('pernikahan', $context['customer_occasion']);
+        $this->assertSame('duka cita', $context['customer_occasion']);
         $this->assertArrayNotHasKey('pending_catalog_request', $context);
         Http::assertSent(fn (ClientRequest $request): bool =>
             $request['type'] === 'image'

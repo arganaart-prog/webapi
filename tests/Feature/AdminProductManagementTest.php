@@ -120,6 +120,18 @@ class AdminProductManagementTest extends TestCase
         ])->assertSessionHasErrors('email');
     }
 
+    public function test_admin_can_permanently_delete_an_unused_product(): void
+    {
+        $admin = $this->createAdmin();
+        $product = Product::factory()->for(Category::factory())->create();
+
+        $this->actingAs($admin)
+            ->delete(route('admin.products.destroy', $product))
+            ->assertRedirect(route('admin.products.index'));
+
+        $this->assertDatabaseMissing('products', ['id' => $product->id]);
+    }
+
     private function createAdmin(): User
     {
         $user = User::factory()->create();

@@ -75,6 +75,24 @@ class PartnerManagementController extends Controller
             ->with('success', 'Data mitra berhasil diperbarui.');
     }
 
+    public function destroy(Partner $partner): RedirectResponse
+    {
+        if ($partner->partnerProducts()->exists()
+            || $partner->stockRequests()->exists()
+            || $partner->stockResponses()->exists()
+            || $partner->orders()->exists()) {
+            return redirect()
+                ->route('admin.partners.index')
+                ->with('error', 'Mitra tidak dapat dihapus permanen karena masih memiliki penawaran atau riwayat transaksi.');
+        }
+
+        $partner->forceDelete();
+
+        return redirect()
+            ->route('admin.partners.index')
+            ->with('success', 'Mitra berhasil dihapus permanen.');
+    }
+
     /**
      * @return array<string, mixed>
      */

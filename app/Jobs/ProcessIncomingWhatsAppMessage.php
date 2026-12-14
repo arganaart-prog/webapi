@@ -156,6 +156,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         $body = (string) $customerMessage->content;
         $intent = $aiService->classifyIntent($body);
         $contextData = $conversation->context_data ?? [];
+        $completingCatalogRequest = !empty($contextData['pending_catalog_request']);
         $occasion = $this->detectOccasion($body);
         $mentionedProduct = $this->findProductFromMessage($body);
         if ($mentionedProduct !== null) {
@@ -196,6 +197,32 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                 'Agar saya bisa merekomendasikan rangkaian yang sesuai, bunga ini dibutuhkan untuk acara apa? Misalnya pernikahan, ulang tahun, duka cita, wisuda, atau grand opening.'
             );
             $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
+            $conversation->forceFill(['last_message_at' => now()])->save();
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        if ($completingCatalogRequest && $occasion !== null) {
+            unset($contextData['pending_catalog_request']);
+            $conversation->forceFill(['context_data' => $contextData])->save();
+
+            $responseMessage = $this->createAiReply(
+                $event,
+                $conversation,
+                "Baik, untuk kebutuhan {$occasion} saya akan menampilkan pilihan rangkaian yang sesuai."
+            );
+            $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
+
+            $this->sendCatalogShowcase(
+                $event,
+                $customer,
+                $conversation,
+                (string) $customerMessage->content,
+                $aiService,
+                $productSearch,
+                $cloudApi
+            );
+
             $conversation->forceFill(['last_message_at' => now()])->save();
             $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
             return;
@@ -720,8 +747,6 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                 $criteria['product_code'] = $entities['product_codes'][0];
             } elseif (!empty($entities['categories'])) {
                 $criteria['category'] = $entities['categories'][0];
-            } elseif (!empty($conversation->context_data['preferred_category'])) {
-                $criteria['category'] = $conversation->context_data['preferred_category'];
             } elseif (!empty($conversation->context_data['customer_occasion'])) {
                 $criteria['search_text'] = match ($conversation->context_data['customer_occasion']) {
                     'pernikahan' => 'wedding pernikahan',
@@ -732,9 +757,18 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                     'anniversary' => 'anniversary hari jadi',
                     default => $conversation->context_data['customer_occasion'],
                 };
+            } elseif (!empty($conversation->context_data['preferred_category'])) {
+                $criteria['category'] = $conversation->context_data['preferred_category'];
             }
 
             $products = $productSearch->searchForAI($criteria);
+            if (empty($products) && !empty($conversation->context_data['preferred_category'])) {
+                $fallbackCriteria = [
+                    'limit' => 5,
+                    'category' => $conversation->context_data['preferred_category'],
+                ];
+                $products = $productSearch->searchForAI($fallbackCriteria);
+            }
             $image = $this->firstPublicShowcase($products);
             if ($image === null) {
                 return;

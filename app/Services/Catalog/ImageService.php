@@ -108,6 +108,11 @@ class ImageService
         return true;
     }
 
+    public function deleteStoredFileForAdmin(ProductImage $productImage): void
+    {
+        $this->deleteStoredFile($productImage->disk, $productImage->image_path);
+    }
+
     public function setAsPrimary(ProductImage $productImage): bool
     {
         DB::transaction(function () use ($productImage): void {

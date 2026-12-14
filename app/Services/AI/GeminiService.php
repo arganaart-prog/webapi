@@ -601,6 +601,9 @@ class GeminiService implements AIServiceInterface
                 $prompt .= "- Nama pelanggan: {$context['customer']['name']}\n";
                 $prompt .= "- Lokasi: {$context['customer']['location']}\n";
             }
+            if (!empty($context['customer_occasion'])) {
+                $prompt .= "- Acara/kebutuhan pelanggan: {$context['customer_occasion']}\n";
+            }
 
             if (!empty($context['catalog_products'])) {
                 $prompt .= "- Produk katalog yang cocok:\n";

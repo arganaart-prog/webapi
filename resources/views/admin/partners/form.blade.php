@@ -3,9 +3,12 @@
 @section('title', $heading)
 
 @section('content')
-<div class="mb-4">
-    <a class="text-decoration-none" href="{{ route('admin.partners.index') }}">&larr; Kembali ke mitra</a>
-    <h1 class="h3 mt-2 mb-0">{{ $heading }}</h1>
+<div class="admin-page-header">
+    <a class="text-decoration-none d-inline-flex align-items-center gap-1" href="{{ route('admin.partners.index') }}">&larr; Kembali ke mitra</a>
+    <div class="d-flex align-items-center gap-2 mt-2">
+        <h1 class="h3 mb-0">{{ $heading }}</h1>
+        @include('components.admin-info', ['text' => 'Gunakan formulir ini untuk mengelola profil mitra, kontak, wilayah layanan, dan status komunikasi.'])
+    </div>
 </div>
 <form class="card border-0 shadow-sm" method="POST" action="{{ $action }}">
     @csrf

@@ -161,6 +161,29 @@ class AdminPartnerOfferManagementTest extends TestCase
         ]);
     }
 
+    public function test_admin_can_permanently_delete_an_unused_offer(): void
+    {
+        $admin = $this->createAdmin();
+        $product = Product::factory()->for(Category::factory())->create();
+        $partner = $this->createPartner();
+        $offer = PartnerProduct::create([
+            'product_id' => $product->id,
+            'partner_id' => $partner->id,
+            'code' => 'FG-OFFER-001',
+            'design_name' => 'Desain Sederhana',
+            'partner_price' => 100000,
+            'floragate_price' => 150000,
+            'service_areas' => ['Jakarta'],
+            'status' => 'draft',
+        ]);
+
+        $this->actingAs($admin)
+            ->delete(route('admin.offers.destroy', $offer))
+            ->assertRedirect(route('admin.offers.index'));
+
+        $this->assertDatabaseMissing('partner_products', ['id' => $offer->id]);
+    }
+
     private function offerPayload(Product $product, Partner $partner, string $design, int $partnerPrice, int $salePrice): array
     {
         return [

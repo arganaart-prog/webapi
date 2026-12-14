@@ -121,6 +121,24 @@ class AdminPartnerManagementTest extends TestCase
         $this->assertSame(['Bandung'], $partner->fresh()->service_areas);
     }
 
+    public function test_admin_can_permanently_delete_an_unused_partner(): void
+    {
+        $admin = $this->createAdmin();
+        $partner = Partner::create([
+            'business_name' => 'Florist Hapus',
+            'contact_person' => 'Dina',
+            'whatsapp_number' => '+6281234567899',
+            'service_areas' => ['Bandung'],
+            'status' => 'inactive',
+        ]);
+
+        $this->actingAs($admin)
+            ->delete(route('admin.partners.destroy', $partner))
+            ->assertRedirect(route('admin.partners.index'));
+
+        $this->assertDatabaseMissing('partners', ['id' => $partner->id]);
+    }
+
     private function createAdmin(): User
     {
         $user = User::factory()->create();
