@@ -96,7 +96,7 @@ class ProductManagementController extends Controller
             'categories' => Category::query()
                 ->where(function ($query) use ($product) {
                     $query->where('is_active', true)
-                        ->orWhereKey($product->category_id);
+                        ->orWhere('id', $product->category_id);
                 })
                 ->orderBy('name')
                 ->get(),

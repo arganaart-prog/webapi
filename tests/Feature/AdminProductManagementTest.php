@@ -110,6 +110,19 @@ class AdminProductManagementTest extends TestCase
         $this->assertSame(['FG-HB-001', 'FG-HB-002'], $codes);
     }
 
+    public function test_admin_can_open_edit_form_for_product_with_inactive_category(): void
+    {
+        $admin = $this->createAdmin();
+        $category = Category::factory()->create(['name' => 'Kategori Lama', 'is_active' => false]);
+        $product = Product::factory()->for($category)->create(['name' => 'Produk Lama']);
+
+        $this->actingAs($admin)
+            ->get(route('admin.products.edit', $product))
+            ->assertOk()
+            ->assertSee('Produk Lama')
+            ->assertSee('Kategori Lama');
+    }
+
     public function test_admin_login_rejects_staff_accounts(): void
     {
         $staff = User::factory()->create();
