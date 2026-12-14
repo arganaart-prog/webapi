@@ -43,6 +43,7 @@ class AdminProductManagementTest extends TestCase
 
         $code = $product->code;
         $this->put(route('admin.products.update', $product), [
+            'code' => $code,
             'name' => 'Papan Ucapan Bahagia Premium',
             'category_id' => $category->id,
             'keywords' => 'premium, papan',
@@ -121,6 +122,42 @@ class AdminProductManagementTest extends TestCase
             ->assertOk()
             ->assertSee('Produk Lama')
             ->assertSee('Kategori Lama');
+    }
+
+    public function test_admin_can_edit_product_code_and_duplicate_code_is_rejected(): void
+    {
+        $admin = $this->createAdmin();
+        $category = Category::factory()->create(['name' => 'Bunga Papan']);
+        $product = Product::factory()->for($category)->create([
+            'code' => 'BP-DC-09',
+            'name' => 'Bunga Papan Lama',
+        ]);
+        $other = Product::factory()->for($category)->create([
+            'code' => 'SF-02',
+            'name' => 'Standing Flower',
+        ]);
+
+        $this->actingAs($admin)
+            ->put(route('admin.products.update', $product), [
+                'code' => 'tbl-02',
+                'name' => 'Bunga Papan Baru',
+                'category_id' => $category->id,
+                'status' => 'active',
+            ])
+            ->assertRedirect(route('admin.products.show', $product));
+
+        $this->assertDatabaseHas('products', [
+            'id' => $product->id,
+            'code' => 'TBL-02',
+            'name' => 'Bunga Papan Baru',
+        ]);
+
+        $this->put(route('admin.products.update', $product), [
+            'code' => $other->code,
+            'name' => 'Bunga Papan Baru',
+            'category_id' => $category->id,
+            'status' => 'active',
+        ])->assertSessionHasErrors('code');
     }
 
     public function test_admin_login_rejects_staff_accounts(): void

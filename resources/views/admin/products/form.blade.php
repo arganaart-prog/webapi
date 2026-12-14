@@ -15,13 +15,17 @@
         @method($method)
     @endif
     <div class="card-body p-4">
-        @if ($product->exists)
-            <div class="mb-3">
-                <label class="form-label" for="code">Kode produk</label>
-                <input class="form-control" id="code" value="{{ $product->code }}" readonly>
-                <div class="form-text">Kode dibuat otomatis dan tidak berubah saat nama produk diedit.</div>
-            </div>
-        @endif
+        <div class="mb-3">
+            <label class="form-label" for="code">Kode produk @if (!$product->exists)<span class="text-secondary">(opsional)</span>@else <span class="text-danger">*</span>@endif</label>
+            <input class="form-control text-uppercase"
+                   id="code"
+                   name="code"
+                   value="{{ old('code', $product->exists ? $product->code : '') }}"
+                   maxlength="50"
+                   placeholder="BP-DC-09"
+                   @if ($product->exists) required @endif>
+            <div class="form-text">Contoh format: BP-DC-09, SF-02, atau TBL-02. Gunakan huruf dan angka dengan tanda hubung.</div>
+        </div>
         <div class="row g-3">
             <div class="col-12 col-md-6">
                 <label class="form-label" for="name">Nama produk <span class="text-danger">*</span></label>

@@ -59,7 +59,7 @@ class ProductManagementController extends Controller
 
         $product = DB::transaction(function () use ($data, $codes): Product {
             $product = Product::create([
-                'code' => $codes->temporaryProductCode(),
+                'code' => $data['code'] ?: $codes->temporaryProductCode(),
                 'name' => $data['name'],
                 'category_id' => $data['category_id'],
                 'description' => $data['description'] ?? null,
@@ -67,8 +67,10 @@ class ProductManagementController extends Controller
                 'status' => $data['status'],
             ]);
 
-            $product->code = $codes->productCode($product);
-            $product->save();
+            if (!$data['code']) {
+                $product->code = $codes->productCode($product);
+                $product->save();
+            }
 
             return $product;
         });
@@ -111,6 +113,7 @@ class ProductManagementController extends Controller
         $data = $this->validatedData($request, $product);
 
         $product->update([
+            'code' => $data['code'],
             'name' => $data['name'],
             'category_id' => $data['category_id'],
             'description' => $data['description'] ?? null,
@@ -160,16 +163,42 @@ class ProductManagementController extends Controller
     }
 
     /**
-     * @return array{name: string, category_id: int, description?: ?string, keywords?: ?string, status: string}
+     * @return array{code?: ?string, name: string, category_id: int, description?: ?string, keywords?: ?string, status: string}
      */
     private function validatedData(Request $request, ?Product $product = null): array
     {
+        $request->merge([
+            'code' => $request->filled('code')
+                ? Str::upper(trim((string) $request->input('code')))
+                : null,
+        ]);
+
         $statuses = ['draft', 'active', 'archived'];
         if ($product && in_array($product->status, ['inactive', 'discontinued'], true)) {
             $statuses[] = $product->status;
         }
 
         return $request->validate([
+            'code' => [
+                $product ? 'required' : 'nullable',
+                'string',
+                'max:50',
+                'regex:/^[A-Z0-9]+(?:-[A-Z0-9]+)+$/',
+                function (string $attribute, mixed $value, \Closure $fail) use ($product): void {
+                    if ($value === null || $value === '') {
+                        return;
+                    }
+
+                    $exists = Product::withTrashed()
+                        ->where('code', $value)
+                        ->when($product, fn ($query) => $query->where('id', '!=', $product->id))
+                        ->exists();
+
+                    if ($exists) {
+                        $fail('Kode produk sudah digunakan oleh produk lain atau riwayat produk. Gunakan kode yang berbeda.');
+                    }
+                },
+            ],
             'name' => ['required', 'string', 'max:255'],
             'category_id' => ['required', 'integer', 'exists:categories,id'],
             'description' => ['nullable', 'string', 'max:10000'],
