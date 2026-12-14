@@ -1,0 +1,169 @@
+<?php
+
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Category;
+use App\Models\Product;
+use App\Services\Catalog\CatalogCodeGenerator;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\View\View;
+
+class ProductManagementController extends Controller
+{
+    public function index(Request $request): View
+    {
+        $products = Product::query()
+            ->with('category')
+            ->withCount('partnerProducts')
+            ->when($request->filled('search'), function ($query) use ($request) {
+                $search = trim((string) $request->input('search'));
+                $query->where(function ($searchQuery) use ($search) {
+                    $searchQuery->where('name', 'like', "%{$search}%")
+                        ->orWhere('code', 'like', "%{$search}%");
+                });
+            })
+            ->when($request->filled('category_id'), fn ($query) => $query->where('category_id', $request->integer('category_id')))
+            ->when($request->filled('status'), fn ($query) => $query->where('status', $request->input('status')))
+            ->orderByDesc('updated_at')
+            ->paginate(15)
+            ->withQueryString();
+
+        return view('admin.products.index', [
+            'products' => $products,
+            'categories' => Category::orderBy('name')->get(),
+            'statuses' => ['draft', 'active', 'archived', 'inactive', 'discontinued'],
+        ]);
+    }
+
+    public function create(): View
+    {
+        return view('admin.products.form', [
+            'product' => new Product(['status' => 'draft']),
+            'categories' => Category::active()->orderBy('name')->get(),
+            'heading' => 'Tambah produk utama',
+            'action' => route('admin.products.store'),
+            'method' => 'POST',
+        ]);
+    }
+
+    public function store(Request $request, CatalogCodeGenerator $codes): RedirectResponse
+    {
+        $data = $this->validatedData($request);
+
+        $product = DB::transaction(function () use ($data, $codes): Product {
+            $product = Product::create([
+                'code' => $codes->temporaryProductCode(),
+                'name' => $data['name'],
+                'category_id' => $data['category_id'],
+                'description' => $data['description'] ?? null,
+                'keywords' => $this->parseKeywords($data['keywords'] ?? null),
+                'status' => $data['status'],
+            ]);
+
+            $product->code = $codes->productCode($product);
+            $product->save();
+
+            return $product;
+        });
+
+        return redirect()
+            ->route('admin.products.show', $product)
+            ->with('success', 'Produk utama berhasil dibuat.');
+    }
+
+    public function show(Product $product): View
+    {
+        $product->load([
+            'category',
+            'partnerProducts.partner',
+            'partnerProducts.showcaseImage',
+        ]);
+
+        return view('admin.products.show', compact('product'));
+    }
+
+    public function edit(Product $product): View
+    {
+        return view('admin.products.form', [
+            'product' => $product,
+            'categories' => Category::query()
+                ->where(function ($query) use ($product) {
+                    $query->where('is_active', true)
+                        ->orWhereKey($product->category_id);
+                })
+                ->orderBy('name')
+                ->get(),
+            'heading' => 'Edit produk utama',
+            'action' => route('admin.products.update', $product),
+            'method' => 'PUT',
+        ]);
+    }
+
+    public function update(Request $request, Product $product): RedirectResponse
+    {
+        $data = $this->validatedData($request, $product);
+
+        $product->update([
+            'name' => $data['name'],
+            'category_id' => $data['category_id'],
+            'description' => $data['description'] ?? null,
+            'keywords' => $this->parseKeywords($data['keywords'] ?? null),
+            'status' => $data['status'],
+        ]);
+
+        return redirect()
+            ->route('admin.products.show', $product)
+            ->with('success', 'Produk utama berhasil diperbarui.');
+    }
+
+    public function archive(Product $product): RedirectResponse
+    {
+        $product->update(['status' => 'archived']);
+
+        return redirect()
+            ->route('admin.products.index')
+            ->with('success', 'Produk diarsipkan. Riwayat dan relasi tetap dipertahankan.');
+    }
+
+    /**
+     * @return array{name: string, category_id: int, description?: ?string, keywords?: ?string, status: string}
+     */
+    private function validatedData(Request $request, ?Product $product = null): array
+    {
+        $statuses = ['draft', 'active', 'archived'];
+        if ($product && in_array($product->status, ['inactive', 'discontinued'], true)) {
+            $statuses[] = $product->status;
+        }
+
+        return $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'category_id' => ['required', 'integer', 'exists:categories,id'],
+            'description' => ['nullable', 'string', 'max:10000'],
+            'keywords' => ['nullable', 'string', 'max:2000'],
+            'status' => ['required', Rule::in($statuses)],
+        ]);
+    }
+
+    /**
+     * @return array<int, string>|null
+     */
+    private function parseKeywords(?string $keywords): ?array
+    {
+        if ($keywords === null || trim($keywords) === '') {
+            return null;
+        }
+
+        $values = preg_split('/[,;\r\n]+/', $keywords, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $values = array_values(array_unique(array_filter(array_map(
+            static fn (string $value): string => trim(Str::lower($value)),
+            $values
+        ))));
+
+        return $values ?: null;
+    }
+}

@@ -1,0 +1,59 @@
+@extends('layouts.admin')
+
+@section('title', 'Kategori')
+
+@section('content')
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h1 class="h3 mb-1">Kategori</h1>
+        <p class="text-secondary mb-0">Kategori nonaktif tidak dihapus; produk terkait tetap dipertahankan.</p>
+    </div>
+    <a class="btn btn-success" href="{{ route('admin.categories.create') }}">Tambah kategori</a>
+</div>
+<form class="card card-body border-0 shadow-sm mb-3" method="GET">
+    <div class="row g-2 align-items-end">
+        <div class="col-12 col-md-8">
+            <label class="form-label" for="search">Nama atau slug</label>
+            <input class="form-control" id="search" name="search" value="{{ request('search') }}" placeholder="Cari kategori...">
+        </div>
+        <div class="col-7 col-md-2">
+            <label class="form-label" for="status">Status</label>
+            <select class="form-select" id="status" name="status">
+                <option value="">Semua</option>
+                <option value="active" @selected(request('status') === 'active')>Aktif</option>
+                <option value="inactive" @selected(request('status') === 'inactive')>Nonaktif</option>
+            </select>
+        </div>
+        <div class="col-5 col-md-2"><button class="btn btn-outline-success w-100" type="submit">Filter</button></div>
+    </div>
+</form>
+<div class="card border-0 shadow-sm">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light"><tr><th>Nama</th><th>Slug</th><th>Produk</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+            @forelse ($categories as $category)
+                <tr>
+                    <td class="fw-semibold">{{ $category->name }}</td>
+                    <td>{{ $category->slug }}</td>
+                    <td>{{ $category->products_count }}</td>
+                    <td><span class="badge text-bg-{{ $category->is_active ? 'success' : 'secondary' }}">{{ $category->is_active ? 'Aktif' : 'Nonaktif' }}</span></td>
+                    <td class="text-end text-nowrap">
+                        <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.categories.edit', $category) }}">Edit</a>
+                        @if ($category->is_active)
+                            <form class="d-inline" method="POST" action="{{ route('admin.categories.deactivate', $category) }}" onsubmit="return confirm('Nonaktifkan kategori ini? Produk terkait tetap tersimpan.')">
+                                @csrf
+                                <button class="btn btn-sm btn-outline-danger" type="submit">Nonaktifkan</button>
+                            </form>
+                        @endif
+                    </td>
+                </tr>
+            @empty
+                <tr><td class="text-center text-secondary py-4" colspan="5">Belum ada kategori.</td></tr>
+            @endforelse
+            </tbody>
+        </table>
+    </div>
+    <div class="card-body">{{ $categories->links('pagination::bootstrap-5') }}</div>
+</div>
+@endsection

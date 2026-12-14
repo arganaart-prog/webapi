@@ -1,0 +1,634 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Jobs\ProcessIncomingWhatsAppMessage;
+use App\Models\Category;
+use App\Models\Conversation;
+use App\Models\Customer;
+use App\Models\DeliveryQuote;
+use App\Models\Message;
+use App\Models\Partner;
+use App\Models\PartnerProduct;
+use App\Models\Product;
+use App\Models\ProductImage;
+use App\Models\StockRequest;
+use App\Models\StockResponse;
+use App\Models\WhatsAppWebhookEvent;
+use App\Services\AI\AIServiceInterface;
+use App\Services\AI\GeminiVisionComparisonService;
+use App\Services\Catalog\ProductSearchService;
+use App\Services\WhatsApp\WhatsAppCloudApiService;
+use App\Services\WhatsApp\WhatsAppPhoneNumber;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request as ClientRequest;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+
+class WhatsAppWebhookTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config([
+            'services.whatsapp.verify_token' => 'verify-test-token',
+            'services.whatsapp.app_secret' => 'app-secret-test',
+            'services.whatsapp.access_token' => 'access-token-test',
+            'services.whatsapp.phone_number_id' => 'phone-number-id-test',
+            'services.whatsapp.api_version' => 'v27.0',
+            'services.whatsapp.review_number' => '+628158842097',
+            'services.gemini.api_key' => 'gemini-api-key-test',
+            'services.gemini.model' => 'gemini-2.5-flash',
+        ]);
+    }
+
+    public function test_webhook_verification_and_signed_delivery_are_idempotent(): void
+    {
+        $this->get('/api/webhook/whatsapp?hub_mode=subscribe&hub_verify_token=verify-test-token&hub_challenge=challenge-123')
+            ->assertOk()
+            ->assertSeeText('challenge-123');
+
+        $body = json_encode([
+            'entry' => [[
+                'changes' => [[
+                    'field' => 'messages',
+                    'value' => [
+                        'contacts' => [['wa_id' => '6281234567890', 'profile' => ['name' => 'Test']]],
+                        'messages' => [[
+                            'from' => '6281234567890',
+                            'id' => 'wamid.incoming-1',
+                            'type' => 'text',
+                            'text' => ['body' => 'Halo'],
+                        ]],
+                    ],
+                ]],
+            ]],
+        ], JSON_THROW_ON_ERROR);
+        $signature = 'sha256='.hash_hmac('sha256', $body, 'app-secret-test');
+        Queue::fake();
+
+        $this->call('POST', '/api/webhook/whatsapp', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => $signature,
+        ], $body)->assertOk();
+        $this->call('POST', '/api/webhook/whatsapp', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => $signature,
+        ], $body)->assertOk();
+
+        $this->assertDatabaseCount('whatsapp_webhook_events', 1);
+        Queue::assertPushed(ProcessIncomingWhatsAppMessage::class, 1);
+    }
+
+    public function test_invalid_signature_is_rejected_without_storing_an_event(): void
+    {
+        $this->call('POST', '/api/webhook/whatsapp', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => 'sha256=invalid',
+        ], '{"entry":[]}')->assertUnauthorized();
+
+        $this->assertDatabaseCount('whatsapp_webhook_events', 0);
+    }
+
+    public function test_admin_echo_is_saved_and_pauses_bot_for_thirty_minutes(): void
+    {
+        $event = $this->createEvent('wamid.echo-1', 'smb_message_echoes', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Saya sedang membantu pelanggan ini.',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.echo-1', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $customer = Customer::where('whatsapp_number', '+6281234567890')->firstOrFail();
+        $this->assertEqualsWithDelta(now()->addMinutes(30)->timestamp, $customer->bot_paused_until->timestamp, 2);
+        $this->assertDatabaseHas('messages', [
+            'whatsapp_message_id' => 'wamid.echo-1',
+            'sender_type' => 'admin',
+            'content' => 'Saya sedang membantu pelanggan ini.',
+        ]);
+        $this->assertSame('processed', $event->fresh()->status);
+    }
+
+    public function test_customer_message_uses_ai_workflow_and_sends_a_graph_api_reply(): void
+    {
+        $this->fakeGraphApi();
+        $event = $this->createEvent('wamid.customer-1', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Halo',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.customer-1', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $this->assertDatabaseHas('messages', [
+            'whatsapp_message_id' => 'wamid.customer-1',
+            'sender_type' => 'customer',
+        ]);
+        $this->assertDatabaseHas('messages', [
+            'sender_type' => 'ai',
+            'delivery_status' => 'sent',
+        ]);
+        $this->assertSame('processed', $event->fresh()->status);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+            && $request['type'] === 'text'
+        );
+    }
+
+    public function test_stock_inquiry_creates_requests_only_for_consenting_active_offers_and_parses_reply(): void
+    {
+        $this->fakeGraphApi();
+        $category = Category::factory()->create(['name' => 'Bunga Papan']);
+        $product = Product::factory()->for($category)->create([
+            'code' => 'FG-BP-001',
+            'name' => 'Bunga Papan Wedding',
+            'keywords' => ['wedding'],
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+        $this->createPublishedPartnerOffer($product, '+6281234567892', false, 'Partner Tanpa Izin');
+
+        $event = $this->createEvent('wamid.stock-1', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Apakah stok BP-001 tersedia di Bandung?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.stock-1', 'type' => 'text'],
+        ]);
+        $this->runJob($event);
+
+        $stockRequest = StockRequest::firstOrFail();
+        $this->assertSame($partner->id, $stockRequest->partner_id);
+        $this->assertSame('sent_to_partner', $stockRequest->status->value);
+        $this->assertDatabaseCount('stock_requests', 1);
+
+        $partnerEvent = $this->createEvent('wamid.partner-1', 'message', [
+            'phone' => $partner->whatsapp_number,
+            'contact_name' => $partner->business_name,
+            'body' => 'FGSR-'.$stockRequest->id.' tidak tersedia',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.partner-1', 'type' => 'text'],
+        ]);
+        $this->runJob($partnerEvent);
+
+        $response = StockResponse::firstOrFail();
+        $this->assertSame('not_available', $response->availability->value);
+        $this->assertSame('partner_responded', $stockRequest->fresh()->status->value);
+        $this->assertDatabaseHas('messages', [
+            'whatsapp_message_id' => 'wamid.partner-1',
+            'sender_type' => 'partner',
+        ]);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567891'
+            && str_contains((string) $request['text']['body'], 'FGSR-'.$stockRequest->id)
+        );
+    }
+
+    public function test_catalog_image_reply_uses_public_showcase_and_never_private_reference(): void
+    {
+        $this->fakeGraphApi();
+        $category = Category::factory()->create(['name' => 'Bunga Papan']);
+        $product = Product::factory()->for($category)->create([
+            'code' => 'FG-BP-002',
+            'name' => 'Bunga Papan Elegan',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+
+        $event = $this->createEvent('wamid.catalog-1', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Tolong lihat gambar FG-BP-002',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.catalog-1', 'type' => 'text'],
+        ]);
+        $this->runJob($event);
+
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['type'] === 'image'
+            && str_contains((string) $request['image']['link'], 'showcase-public.jpg')
+            && !str_contains((string) $request['image']['link'], 'reference-private.jpg')
+        );
+        $imageMessage = Message::where('message_type', 'image')->firstOrFail();
+        $this->assertSame(Conversation::firstOrFail()->id, $imageMessage->conversation_id);
+        $this->assertStringContainsString('showcase-public.jpg', $imageMessage->media_url);
+        $this->assertStringNotContainsString('reference-private.jpg', $imageMessage->media_url);
+    }
+
+    public function test_customer_image_with_match_at_threshold_sends_only_the_public_showcase(): void
+    {
+        Storage::fake('public');
+        Storage::fake('local');
+        $customerImage = $this->makeJpeg();
+        Storage::disk('public')->put('offers/showcase-public.jpg', $customerImage);
+        Storage::disk('local')->put('offers/reference-private.jpg', 'private-partner-image');
+        $category = Category::factory()->create(['name' => 'Bunga Papan']);
+        $product = Product::factory()->for($category)->create([
+            'code' => 'FG-BP-VISUAL',
+            'name' => 'Bunga Papan Wedding',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+        $this->fakeIncomingImageGraph($customerImage, [
+            'offer_id' => PartnerProduct::firstOrFail()->id,
+            'color' => 75,
+            'size' => 75,
+            'flower_shape' => 75,
+            'layout' => 75,
+        ]);
+        $event = $this->createImageEvent('wamid.visual-match-1');
+
+        $this->runJob($event);
+
+        $this->assertSame('processed', $event->fresh()->status);
+        $this->assertSame(75, $event->fresh()->visual_match_data['score']);
+        $this->assertNull($event->fresh()->visual_review_sent_at);
+        $customerReply = Message::findOrFail($event->fresh()->response_message_id);
+        $this->assertStringContainsString('Rp 450.000', $customerReply->content);
+        $this->assertStringNotContainsString('300000', $customerReply->content);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+            && $request['type'] === 'image'
+            && str_contains((string) $request['image']['link'], 'showcase-public.jpg')
+            && !str_contains((string) $request['image']['link'], 'reference-private.jpg')
+        );
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/phone-number-id-test/media')
+        );
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), 'generativelanguage.googleapis.com')
+            && count(array_filter(
+                array_column($request->data()['contents'][0]['parts'] ?? [], 'inlineData'),
+                fn (array $imageData): bool => isset($imageData['data'])
+            )) === 2
+            && !in_array(
+                base64_encode('private-partner-image'),
+                array_column(
+                    array_filter(
+                        array_column($request->data()['contents'][0]['parts'] ?? [], 'inlineData'),
+                        fn (array $imageData): bool => isset($imageData['data'])
+                    ),
+                    'data'
+                ),
+                true
+            )
+        );
+        $this->assertSame(['id' => 'wamid.visual-match-1', 'type' => 'image'], $event->fresh()->payload['message']);
+        $this->assertSame($partner->id, PartnerProduct::firstOrFail()->partner_id);
+        $requestCount = Http::recorded()->count();
+        $this->runJob($event->fresh());
+        $this->assertSame($requestCount, Http::recorded()->count());
+    }
+
+    public function test_customer_image_below_threshold_is_sent_to_review_number_not_to_a_partner(): void
+    {
+        Storage::fake('public');
+        Storage::fake('local');
+        $customerImage = $this->makeJpeg();
+        Storage::disk('public')->put('offers/showcase-public.jpg', $customerImage);
+        Storage::disk('local')->put('offers/reference-private.jpg', 'private-partner-image');
+        $category = Category::factory()->create(['name' => 'Bunga Papan']);
+        $product = Product::factory()->for($category)->create([
+            'code' => 'FG-BP-LOW',
+            'name' => 'Bunga Papan Mawar',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+        $this->fakeIncomingImageGraph($customerImage, [
+            'offer_id' => PartnerProduct::firstOrFail()->id,
+            'color' => 60,
+            'size' => 60,
+            'flower_shape' => 60,
+            'layout' => 60,
+        ]);
+        $event = $this->createImageEvent('wamid.visual-review-1');
+
+        $this->runJob($event);
+
+        $this->assertSame('processed', $event->fresh()->status);
+        $this->assertSame(60, $event->fresh()->visual_match_data['score']);
+        $this->assertNotNull($event->fresh()->visual_review_sent_at);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '628158842097'
+            && $request['type'] === 'image'
+            && isset($request['image']['id'])
+        );
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567891'
+        );
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+            && $request['type'] === 'image'
+        );
+        $reviewMessage = Message::findOrFail($event->fresh()->review_message_id);
+        $this->assertTrue($reviewMessage->metadata['internal_visual_review']);
+        $this->assertSame($partner->id, PartnerProduct::firstOrFail()->partner_id);
+    }
+
+    public function test_registered_partner_cannot_be_used_as_the_internal_image_review_recipient(): void
+    {
+        Storage::fake('public');
+        Storage::fake('local');
+        $customerImage = $this->makeJpeg();
+        Storage::disk('public')->put('offers/showcase-public.jpg', $customerImage);
+        $product = Product::factory()->for(Category::factory())->create();
+        $partner = $this->createPublishedPartnerOffer($product, '+628158842097', true);
+        config(['services.whatsapp.review_number' => $partner->whatsapp_number]);
+        $this->fakeIncomingImageGraph($customerImage, [
+            'offer_id' => PartnerProduct::firstOrFail()->id,
+            'color' => 60,
+            'size' => 60,
+            'flower_shape' => 60,
+            'layout' => 60,
+        ]);
+        $event = $this->createImageEvent('wamid.visual-review-partner-guard');
+
+        try {
+            $this->runJob($event);
+            $this->fail('A registered partner must not receive internal review images.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('registered partner number', $exception->getMessage());
+        }
+
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '628158842097'
+            && $request['type'] === 'image'
+        );
+    }
+
+    public function test_customer_is_asked_occasion_before_browsing_without_stating_the_need(): void
+    {
+        $this->fakeGraphApi();
+        $event = $this->createEvent('wamid.occasion-question-1', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Saya mau lihat katalog bunga papan',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.occasion-question-1', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $this->assertDatabaseHas('messages', [
+            'whatsapp_message_id' => 'wamid.outgoing-1',
+            'sender_type' => 'ai',
+        ]);
+        $this->assertStringContainsString('acara apa', (string) Message::where('sender_type', 'ai')->firstOrFail()->content);
+        $this->assertDatabaseMissing('messages', ['message_type' => 'image']);
+    }
+
+    public function test_customer_occasion_context_completes_pending_catalog_request(): void
+    {
+        $this->fakeGraphApi();
+        $category = Category::factory()->create(['name' => 'Bunga Papan']);
+        $product = Product::factory()->for($category)->create([
+            'code' => 'FG-BP-WED-001',
+            'name' => 'Bunga Papan Wedding',
+        ]);
+        $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+        $catalogEvent = $this->createEvent('wamid.occasion-catalog-1', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Saya mau lihat katalog bunga papan',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.occasion-catalog-1', 'type' => 'text'],
+        ]);
+        $this->runJob($catalogEvent);
+
+        $this->assertTrue(Conversation::firstOrFail()->context_data['pending_catalog_request']);
+        $occasionEvent = $this->createEvent('wamid.occasion-answer-1', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Untuk pernikahan',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.occasion-answer-1', 'type' => 'text'],
+        ]);
+
+        $this->runJob($occasionEvent);
+
+        $context = Conversation::firstOrFail()->context_data;
+        $this->assertSame('pernikahan', $context['customer_occasion']);
+        $this->assertArrayNotHasKey('pending_catalog_request', $context);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['type'] === 'image'
+            && str_contains((string) $request['image']['link'], 'showcase-public.jpg')
+        );
+    }
+
+    public function test_delivery_quote_is_requested_and_partner_reply_is_relayed_without_partner_identity(): void
+    {
+        $this->fakeGraphApi();
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-SHIP-001',
+            'name' => 'Bunga Papan Wedding',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true, 'Florist Rahasia');
+        $selectionEvent = $this->createEvent('wamid.delivery-product-selection', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Saya tertarik dengan FG-BP-SHIP-001',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-product-selection', 'type' => 'text'],
+        ]);
+        $this->runJob($selectionEvent);
+        $customerEvent = $this->createEvent('wamid.delivery-request-1', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Berapa ongkir ke Bandung?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-request-1', 'type' => 'text'],
+        ]);
+
+        $this->runJob($customerEvent);
+
+        $quote = DeliveryQuote::firstOrFail();
+        $this->assertSame('requested', $quote->status);
+        $this->assertSame('Bandung', $quote->service_area);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567891'
+            && str_contains((string) $request['text']['body'], 'FGDQ-'.$quote->id)
+        );
+
+        $partnerEvent = $this->createEvent('wamid.delivery-response-1', 'message', [
+            'phone' => $partner->whatsapp_number,
+            'contact_name' => $partner->business_name,
+            'body' => 'FGDQ-'.$quote->id.' ONGKIR: 25rb',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-response-1', 'type' => 'text'],
+        ]);
+        $this->runJob($partnerEvent);
+
+        $this->assertSame('needs_clarification', $quote->fresh()->status);
+        $this->assertDatabaseMissing('messages', [
+            'conversation_id' => $quote->conversation_id,
+            'content' => 'Estimasi ongkos kirim untuk Bunga Papan Wedding (FG-BP-SHIP-001) ke Bandung adalah Rp 25. Ini merupakan estimasi yang kami terima dan belum menjadi konfirmasi pesanan; admin Floragate akan mengonfirmasi total biaya sebelum pesanan dilanjutkan.',
+        ]);
+
+        $validPartnerEvent = $this->createEvent('wamid.delivery-response-2', 'message', [
+            'phone' => $partner->whatsapp_number,
+            'contact_name' => $partner->business_name,
+            'body' => 'FGDQ-'.$quote->id.' ONGKIR: 25000',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-response-2', 'type' => 'text'],
+        ]);
+        $this->runJob($validPartnerEvent);
+
+        $this->assertSame('responded', $quote->fresh()->status);
+        $this->assertSame('25000.00', $quote->fresh()->quoted_fee);
+        $reply = Message::where('content', 'like', '%Rp 25.000%')->firstOrFail();
+        $this->assertStringContainsString('Rp 25.000', $reply->content);
+        $this->assertStringNotContainsString('Florist Rahasia', $reply->content);
+    }
+
+    private function runJob(WhatsAppWebhookEvent $event): void
+    {
+        app(ProcessIncomingWhatsAppMessage::class, ['eventId' => $event->id])->handle(
+            app(AIServiceInterface::class),
+            app(ProductSearchService::class),
+            app(WhatsAppCloudApiService::class),
+            app(WhatsAppPhoneNumber::class),
+            app(GeminiVisionComparisonService::class)
+        );
+    }
+
+    private function createEvent(string $wamid, string $type, array $payload): WhatsAppWebhookEvent
+    {
+        return WhatsAppWebhookEvent::create([
+            'wamid' => $wamid,
+            'event_type' => $type,
+            'payload' => $payload,
+            'status' => 'queued',
+        ]);
+    }
+
+    private function createPublishedPartnerOffer(
+        Product $product,
+        string $phone,
+        bool $communicationConsent,
+        string $name = 'Mitra Florist'
+    ): Partner {
+        $partner = Partner::create([
+            'business_name' => $name,
+            'contact_person' => 'Kontak',
+            'whatsapp_number' => $phone,
+            'service_areas' => ['Bandung'],
+            'status' => 'active',
+            'communication_consent' => $communicationConsent,
+        ]);
+        $offer = PartnerProduct::create([
+            'product_id' => $product->id,
+            'partner_id' => $partner->id,
+            'code' => 'FG-BP-001-M001-O'.$partner->id,
+            'design_name' => 'Desain Florist',
+            'partner_price' => 300000,
+            'floragate_price' => 450000,
+            'service_areas' => ['Bandung'],
+            'status' => 'active',
+            'service_area_unavailable' => false,
+        ]);
+        ProductImage::create([
+            'product_id' => $product->id,
+            'partner_product_id' => $offer->id,
+            'image_path' => 'offers/showcase-public.jpg',
+            'disk' => 'public',
+            'image_type' => 'showcase',
+            'is_current' => true,
+        ]);
+        ProductImage::create([
+            'product_id' => $product->id,
+            'partner_product_id' => $offer->id,
+            'image_path' => 'offers/reference-private.jpg',
+            'disk' => 'local',
+            'image_type' => 'partner_reference',
+            'is_current' => true,
+        ]);
+
+        return $partner;
+    }
+
+    private function fakeGraphApi(): void
+    {
+        $counter = 0;
+        Http::fake(function () use (&$counter) {
+            $counter++;
+
+            return Http::response([
+                'messages' => [['id' => 'wamid.outgoing-'.$counter]],
+            ]);
+        });
+    }
+
+    private function createImageEvent(string $wamid): WhatsAppWebhookEvent
+    {
+        return $this->createEvent($wamid, 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => '',
+            'message_type' => 'image',
+            'message' => [
+                'id' => $wamid,
+                'type' => 'image',
+                'image' => ['id' => 'media-incoming-1', 'mime_type' => 'image/jpeg'],
+            ],
+        ]);
+    }
+
+    private function makeJpeg(): string
+    {
+        $image = UploadedFile::fake()->image('reference.jpg', 10, 10);
+
+        return file_get_contents($image->getPathname());
+    }
+
+    private function fakeIncomingImageGraph(string $image, array $scores): void
+    {
+        $outgoingCounter = 0;
+        Http::fake(function (ClientRequest $request) use ($image, $scores, &$outgoingCounter) {
+            if (str_contains($request->url(), '/media-incoming-1')) {
+                return Http::response([
+                    'url' => 'https://lookaside.fbsbx.com/customer-image',
+                    'mime_type' => 'image/jpeg',
+                ]);
+            }
+
+            if ($request->url() === 'https://lookaside.fbsbx.com/customer-image') {
+                return Http::response($image, 200, ['Content-Type' => 'image/jpeg']);
+            }
+
+            if (str_contains($request->url(), 'generativelanguage.googleapis.com')) {
+                return Http::response([
+                    'candidates' => [[
+                        'content' => [
+                            'parts' => [[
+                                'text' => json_encode(['matches' => [$scores]], JSON_THROW_ON_ERROR),
+                            ]],
+                        ],
+                    ]],
+                ]);
+            }
+
+            if (str_ends_with($request->url(), '/phone-number-id-test/media')) {
+                return Http::response(['id' => 'uploaded-review-media']);
+            }
+
+            $outgoingCounter++;
+            return Http::response([
+                'messages' => [['id' => 'wamid.outgoing-visual-'.$outgoingCounter]],
+            ]);
+        });
+    }
+}

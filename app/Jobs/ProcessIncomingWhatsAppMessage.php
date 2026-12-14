@@ -1,0 +1,1235 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Enums\Availability;
+use App\Enums\StockRequestStatus;
+use App\Models\Conversation;
+use App\Models\Customer;
+use App\Models\DeliveryQuote;
+use App\Models\Message;
+use App\Models\Partner;
+use App\Models\PartnerProduct;
+use App\Models\Product;
+use App\Models\StockRequest;
+use App\Models\StockResponse;
+use App\Models\WhatsAppWebhookEvent;
+use App\Services\AI\AIServiceInterface;
+use App\Services\AI\GeminiVisionComparisonService;
+use App\Services\Catalog\ProductSearchService;
+use App\Services\WhatsApp\WhatsAppCloudApiService;
+use App\Services\WhatsApp\WhatsAppPhoneNumber;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Throwable;
+
+class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public int $tries = 3;
+
+    public int $timeout = 180;
+
+    public int $uniqueFor = 600;
+
+    public function __construct(public readonly int $eventId)
+    {
+    }
+
+    public function uniqueId(): string
+    {
+        return (string) $this->eventId;
+    }
+
+    public function handle(
+        AIServiceInterface $aiService,
+        ProductSearchService $productSearch,
+        WhatsAppCloudApiService $cloudApi,
+        WhatsAppPhoneNumber $phoneNumbers,
+        GeminiVisionComparisonService $vision
+    ): void {
+        $event = WhatsAppWebhookEvent::findOrFail($this->eventId);
+        if ($event->status === 'processed') {
+            return;
+        }
+
+        $event->update(['status' => 'processing', 'failure_reason' => null]);
+        $payload = $event->payload ?? [];
+
+        if (($event->event_type ?? '') === 'smb_message_echoes') {
+            $this->processAdminEcho($event, $payload, $phoneNumbers);
+            return;
+        }
+
+        $partner = $this->findPartnerByPhone((string) ($payload['phone'] ?? ''), $phoneNumbers);
+        if ($partner !== null) {
+            $this->processPartnerReply($event, $payload, $partner, $aiService, $phoneNumbers, $cloudApi);
+            return;
+        }
+
+        $this->processCustomerMessage(
+            $event,
+            $payload,
+            $aiService,
+            $productSearch,
+            $cloudApi,
+            $phoneNumbers,
+            $vision
+        );
+    }
+
+    public function failed(Throwable $exception): void
+    {
+        WhatsAppWebhookEvent::whereKey($this->eventId)->update([
+            'status' => 'failed',
+            'failure_reason' => mb_substr($exception->getMessage(), 0, 4000),
+        ]);
+    }
+
+    private function processAdminEcho(
+        WhatsAppWebhookEvent $event,
+        array $payload,
+        WhatsAppPhoneNumber $phoneNumbers
+    ): void {
+        [$customer, $conversation, $message] = $this->storeConversationMessage(
+            $event,
+            $payload,
+            'admin',
+            $phoneNumbers
+        );
+
+        $customer->forceFill(['bot_paused_until' => now()->addMinutes(30)])->save();
+        $conversation->forceFill(['last_message_at' => $message->created_at])->save();
+        $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+    }
+
+    private function processCustomerMessage(
+        WhatsAppWebhookEvent $event,
+        array $payload,
+        AIServiceInterface $aiService,
+        ProductSearchService $productSearch,
+        WhatsAppCloudApiService $cloudApi,
+        WhatsAppPhoneNumber $phoneNumbers,
+        GeminiVisionComparisonService $vision
+    ): void {
+        [$customer, $conversation, $customerMessage] = $this->storeConversationMessage(
+            $event,
+            $payload,
+            'customer',
+            $phoneNumbers
+        );
+
+        $conversation->forceFill(['last_message_at' => $customerMessage->created_at])->save();
+
+        if ($customer->bot_paused_until?->isFuture() || !$conversation->ai_enabled) {
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        if (($payload['message_type'] ?? 'text') === 'image') {
+            $this->processCustomerImage(
+                $event,
+                $payload,
+                $customer,
+                $conversation,
+                $cloudApi,
+                $vision,
+                $phoneNumbers
+            );
+            return;
+        }
+
+        if (($payload['message_type'] ?? 'text') !== 'text' || trim((string) $customerMessage->content) === '') {
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        $body = (string) $customerMessage->content;
+        $intent = $aiService->classifyIntent($body);
+        $contextData = $conversation->context_data ?? [];
+        $occasion = $this->detectOccasion($body);
+        $mentionedProduct = $this->findProductFromMessage($body);
+        if ($mentionedProduct !== null) {
+            $contextData['selected_product_id'] = $mentionedProduct->id;
+        }
+        if ($occasion !== null) {
+            $contextData['customer_occasion'] = $occasion;
+        }
+        if ($mentionedProduct !== null || $occasion !== null) {
+            $conversation->forceFill(['context_data' => $contextData])->save();
+        }
+
+        if (isset($intent['delivery_inquiry'])) {
+            $deliveryReply = $this->requestDeliveryQuotes(
+                $event,
+                $customer,
+                $conversation,
+                $body,
+                $cloudApi
+            );
+            $responseMessage = $this->createAiReply($event, $conversation, $deliveryReply);
+            $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
+            $conversation->forceFill(['last_message_at' => now()])->save();
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        if ($this->shouldAskOccasion($body, $intent, $contextData)) {
+            $contextData['pending_catalog_request'] = true;
+            $entities = $aiService->extractEntities($body);
+            if (!empty($entities['categories'])) {
+                $contextData['preferred_category'] = $entities['categories'][0];
+            }
+            $conversation->forceFill(['context_data' => $contextData])->save();
+            $responseMessage = $this->createAiReply(
+                $event,
+                $conversation,
+                'Agar saya bisa merekomendasikan rangkaian yang sesuai, bunga ini dibutuhkan untuk acara apa? Misalnya pernikahan, ulang tahun, duka cita, wisuda, atau grand opening.'
+            );
+            $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
+            $conversation->forceFill(['last_message_at' => now()])->save();
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        $responseMessage = $event->responseMessage;
+        if (!$responseMessage) {
+            $responseMessage = $aiService->processCustomerMessage($customerMessage, $conversation);
+            $event->forceFill(['response_message_id' => $responseMessage->id])->save();
+        }
+
+        if (isset($intent['stock_inquiry']) && $conversation->ai_enabled) {
+            $stockRequestResult = $this->sendStockRequests(
+                $event,
+                $customer,
+                $conversation,
+                (string) $customerMessage->content,
+                $aiService,
+                $productSearch,
+                $cloudApi,
+                $phoneNumbers
+            );
+
+            if ($stockRequestResult === 'missing_area') {
+                $responseMessage->forceFill([
+                    'content' => rtrim((string) $responseMessage->content)
+                        ."\n\nUntuk meminta konfirmasi stok kepada mitra, mohon sebutkan kota atau area pengiriman.",
+                ])->save();
+            } elseif ($stockRequestResult === 'no_partner') {
+                $responseMessage->forceFill([
+                    'content' => rtrim((string) $responseMessage->content)
+                        ."\n\nBelum ada mitra aktif yang dapat dihubungi untuk area tersebut. Tim admin perlu membantu konfirmasi ketersediaan.",
+                ])->save();
+            }
+        }
+
+        $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
+
+        $shouldSendCatalog = isset($intent['catalog_request'])
+            || isset($intent['product_inquiry'])
+            || (
+                !empty($contextData['pending_catalog_request'])
+                && !empty($contextData['customer_occasion'])
+            );
+        if ($conversation->ai_enabled && $shouldSendCatalog) {
+            $this->sendCatalogShowcase(
+                $event,
+                $customer,
+                $conversation,
+                (string) $customerMessage->content,
+                $aiService,
+                $productSearch,
+                $cloudApi
+            );
+            if (!empty($contextData['pending_catalog_request'])) {
+                unset($contextData['pending_catalog_request']);
+                $conversation->forceFill(['context_data' => $contextData])->save();
+            }
+        }
+
+        $conversation->forceFill(['last_message_at' => now()])->save();
+        $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+    }
+
+    private function detectOccasion(string $body): ?string
+    {
+        $occasions = [
+            'pernikahan' => ['wedding', 'pernikahan', 'menikah', 'nikah'],
+            'duka cita' => ['duka cita', 'berduka', 'pemakaman', 'belasungkawa'],
+            'ulang tahun' => ['ulang tahun', 'ultah', 'birthday'],
+            'wisuda' => ['wisuda', 'kelulusan', 'graduation'],
+            'grand opening' => ['grand opening', 'pembukaan toko', 'pembukaan usaha'],
+            'anniversary' => ['anniversary', 'hari jadi'],
+            'ucapan selamat' => ['congratulations', 'selamat atas', 'promosi jabatan'],
+        ];
+        $body = mb_strtolower($body);
+
+        foreach ($occasions as $occasion => $terms) {
+            foreach ($terms as $term) {
+                if (str_contains($body, $term)) {
+                    return $occasion;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function shouldAskOccasion(string $body, array $intent, array $contextData): bool
+    {
+        if (!empty($contextData['customer_occasion']) || $this->detectOccasion($body) !== null) {
+            return false;
+        }
+
+        if (preg_match('/\b[A-Z0-9]+(?:-[A-Z0-9]+){1,}\b/i', $body)) {
+            return false;
+        }
+
+        return isset($intent['catalog_request'])
+            || isset($intent['product_inquiry'])
+            || isset($intent['order_request'])
+            || isset($intent['price_inquiry']);
+    }
+
+    private function requestDeliveryQuotes(
+        WhatsAppWebhookEvent $event,
+        Customer $customer,
+        Conversation $conversation,
+        string $body,
+        WhatsAppCloudApiService $cloudApi
+    ): string {
+        $product = $this->findProductFromMessage($body);
+        if (!$product && !empty($conversation->context_data['selected_product_id'])) {
+            $product = Product::query()
+                ->active()
+                ->find($conversation->context_data['selected_product_id']);
+        }
+        if (!$product) {
+            return 'Untuk menghitung ongkos kirim, mohon sebutkan nama atau kode produk katalog yang Anda maksud terlebih dahulu.';
+        }
+
+        $area = $this->findDeliveryArea($body, $product);
+        if (!$area) {
+            return 'Mohon sebutkan kota atau kecamatan tujuan pengiriman agar saya dapat meminta estimasi ongkos kirim.';
+        }
+
+        $offers = PartnerProduct::query()
+            ->published()
+            ->with('partner')
+            ->where('product_id', $product->id)
+            ->get()
+            ->filter(function (PartnerProduct $offer) use ($area): bool {
+                if (!$offer->partner?->communication_consent) {
+                    return false;
+                }
+
+                foreach ($offer->service_areas ?? [] as $serviceArea) {
+                    if (mb_strtolower((string) $serviceArea) === mb_strtolower($area)) {
+                        return true;
+                    }
+                }
+
+                return false;
+            })
+            ->unique('partner_id')
+            ->values();
+
+        if ($offers->isEmpty()) {
+            return "Saya belum menemukan mitra yang dapat dimintai estimasi pengiriman produk {$product->name} ke {$area}. Admin Floragate dapat membantu memeriksa area tersebut.";
+        }
+
+        foreach ($offers as $offer) {
+            $quote = DeliveryQuote::firstOrCreate(
+                [
+                    'whatsapp_webhook_event_id' => $event->id,
+                    'partner_product_id' => $offer->id,
+                ],
+                [
+                    'customer_id' => $customer->id,
+                    'conversation_id' => $conversation->id,
+                    'service_area' => $area,
+                    'status' => 'requested',
+                    'expires_at' => now()->addDay(),
+                ]
+            );
+
+            if ($quote->partner_request_message_id) {
+                continue;
+            }
+
+            $reference = 'FGDQ-'.$quote->id;
+            $requestMessage = "Halo, mohon bantu estimasi ongkos kirim untuk produk {$product->name} ({$product->code}), desain {$offer->design_name}, ke {$area}.\n\nBalas dengan format: {$reference} ONGKIR: [nominal rupiah]. Contoh: {$reference} ONGKIR: 25000.";
+            $wamid = $cloudApi->sendText($offer->partner->whatsapp_number, $requestMessage);
+            $quote->forceFill([
+                'partner_request_message_id' => $wamid,
+                'requested_at' => now(),
+            ])->save();
+        }
+
+        return "Saya sedang meminta estimasi ongkos kirim untuk {$product->name} ke {$area}. Setelah mendapat informasi, saya akan meneruskannya kepada Anda. Pesanan dan total biaya belum dikonfirmasi.";
+    }
+
+    private function findProductFromMessage(string $body): ?Product
+    {
+        $message = mb_strtolower($body);
+        $products = Product::query()
+            ->active()
+            ->with('category')
+            ->get();
+
+        $codeMatch = $products->first(
+            fn (Product $product): bool => str_contains($message, mb_strtolower($product->code))
+        );
+        if ($codeMatch) {
+            return $codeMatch;
+        }
+
+        $nameMatches = $products->filter(
+            fn (Product $product): bool => str_contains($message, mb_strtolower($product->name))
+        )->values();
+        if ($nameMatches->count() === 1) {
+            return $nameMatches->first();
+        }
+
+        $keywordMatches = $products->filter(function (Product $product) use ($message): bool {
+            foreach (is_array($product->keywords) ? $product->keywords : [] as $keyword) {
+                if (is_string($keyword) && $keyword !== '' && str_contains($message, mb_strtolower($keyword))) {
+                    return true;
+                }
+            }
+
+            return false;
+        })->values();
+
+        return $keywordMatches->count() === 1 ? $keywordMatches->first() : null;
+    }
+
+    private function findDeliveryArea(string $body, Product $product): ?string
+    {
+        $offers = PartnerProduct::query()
+            ->published()
+            ->where('product_id', $product->id)
+            ->with('partner')
+            ->get();
+
+        foreach ($offers as $offer) {
+            foreach ($offer->service_areas ?? [] as $area) {
+                if (is_string($area) && $area !== '' && str_contains(mb_strtolower($body), mb_strtolower($area))) {
+                    return $area;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function processCustomerImage(
+        WhatsAppWebhookEvent $event,
+        array $payload,
+        Customer $customer,
+        Conversation $conversation,
+        WhatsAppCloudApiService $cloudApi,
+        GeminiVisionComparisonService $vision,
+        WhatsAppPhoneNumber $phoneNumbers
+    ): void {
+        $mediaId = $payload['message']['image']['id'] ?? null;
+        if (!is_string($mediaId) || $mediaId === '') {
+            throw new \UnexpectedValueException('Incoming image message did not include a WhatsApp media ID.');
+        }
+
+        $media = $cloudApi->downloadMedia($mediaId);
+        $match = $event->visual_match_data;
+        if ($match === null) {
+            try {
+                $match = $vision->compare($media['contents'], $media['mime_type']);
+            } catch (Throwable $exception) {
+                Log::warning('Gemini Vision comparison failed; forwarding image for manual review.', [
+                    'event_id' => $event->id,
+                    'exception' => $exception::class,
+                ]);
+                $match = [
+                    'score' => null,
+                    'requires_manual_review' => true,
+                    'reason' => 'vision_unavailable',
+                ];
+            }
+
+            $event->forceFill([
+                'visual_match_data' => $match,
+                'matched_partner_product_id' => $match['partner_product_id'] ?? null,
+            ])->save();
+        }
+
+        $score = $match['score'] ?? null;
+        $offer = null;
+        if (
+            is_int($score)
+            && $score >= 75
+            && empty($match['requires_manual_review'])
+            && !empty($match['partner_product_id'])
+        ) {
+            $offer = PartnerProduct::query()
+                ->published()
+                ->with(['product', 'showcaseImage'])
+                ->find($match['partner_product_id']);
+        }
+
+        if ($offer !== null) {
+            $response = $this->createAiReply(
+                $event,
+                $conversation,
+                $this->visualMatchCustomerReply($match, $offer)
+            );
+            $this->sendTextReply($event, $response, $customer->whatsapp_number, $cloudApi);
+            $this->sendOfferShowcase($event, $customer, $conversation, $offer, $cloudApi);
+        } else {
+            $this->sendVisualReviewToOfficialNumber(
+                $event,
+                $customer,
+                $conversation,
+                $media['contents'],
+                $media['mime_type'],
+                $match,
+                $phoneNumbers,
+                $cloudApi
+            );
+
+            $response = $this->createAiReply(
+                $event,
+                $conversation,
+                'Saya belum menemukan desain dengan tingkat kemiripan yang cukup tinggi. Gambar Anda sudah saya teruskan ke admin Floragate untuk diperiksa lebih lanjut.'
+            );
+            $this->sendTextReply($event, $response, $customer->whatsapp_number, $cloudApi);
+        }
+
+        $storedPayload = $event->payload ?? [];
+        $storedPayload['message'] = ['id' => $event->wamid, 'type' => 'image'];
+        $event->forceFill([
+            'payload' => $storedPayload,
+            'status' => 'processed',
+            'processed_at' => now(),
+        ])->save();
+    }
+
+    private function createAiReply(
+        WhatsAppWebhookEvent $event,
+        Conversation $conversation,
+        string $content
+    ): Message {
+        $message = $event->response_message_id
+            ? Message::find($event->response_message_id)
+            : null;
+
+        if ($message) {
+            $message->forceFill(['content' => $content])->save();
+            return $message;
+        }
+
+        $message = Message::create([
+            'conversation_id' => $conversation->id,
+            'sender_type' => 'ai',
+            'content' => $content,
+            'message_type' => 'text',
+            'delivery_status' => 'failed',
+            'metadata' => [
+                'visual_match' => true,
+            ],
+        ]);
+        $event->forceFill(['response_message_id' => $message->id])->save();
+
+        return $message;
+    }
+
+    private function visualMatchCustomerReply(array $match, PartnerProduct $offer): string
+    {
+        $components = $match['components'] ?? [];
+        $score = (int) $match['score'];
+        $price = $offer->floragate_price === null
+            ? 'belum tersedia'
+            : 'Rp '.number_format((float) $offer->floragate_price, 0, ',', '.');
+
+        return sprintf(
+            "Desain katalog yang paling mendekati adalah %s (%s), desain %s. Perkiraan kemiripan visual: %d%% — warna %d%%, ukuran %d%%, bentuk bunga %d%%, tata letak %d%%. Harga katalog: %s; harga final tetap dikonfirmasi admin. Skor ini adalah perkiraan visual, bukan jaminan hasil identik. Apakah Anda ingin melanjutkan?",
+            $offer->product->name,
+            $offer->product->code,
+            $offer->design_name,
+            $score,
+            $components['color'] ?? 0,
+            $components['size'] ?? 0,
+            $components['flower_shape'] ?? 0,
+            $components['layout'] ?? 0,
+            $price
+        );
+    }
+
+    private function sendVisualReviewToOfficialNumber(
+        WhatsAppWebhookEvent $event,
+        Customer $customer,
+        Conversation $conversation,
+        string $imageContents,
+        string $mimeType,
+        array $match,
+        WhatsAppPhoneNumber $phoneNumbers,
+        WhatsAppCloudApiService $cloudApi
+    ): void {
+        $reviewNumber = (string) config('services.whatsapp.review_number');
+        if ($reviewNumber === '') {
+            throw new \RuntimeException('WHATSAPP_REVIEW_NUMBER must be configured for manual visual review.');
+        }
+        if ($this->findPartnerByPhone($reviewNumber, $phoneNumbers) !== null) {
+            throw new \RuntimeException('WHATSAPP_REVIEW_NUMBER must not be a registered partner number.');
+        }
+
+        $message = $event->review_message_id
+            ? Message::find($event->review_message_id)
+            : null;
+        $score = is_int($match['score'] ?? null) ? $match['score'].'%' : 'belum tersedia';
+        $bestCode = is_string($match['product_code'] ?? null) ? $match['product_code'] : 'tidak ada kandidat';
+        $caption = "Tinjauan desain pelanggan\nNomor pelanggan: {$customer->whatsapp_number}\nSkor kemiripan: {$score}\nKatalog terdekat: {$bestCode}\nKode event: {$event->wamid}";
+        if (is_array($match['components'] ?? null)) {
+            $components = $match['components'];
+            $caption .= sprintf(
+                "\nWarna %d%%, ukuran %d%%, bentuk bunga %d%%, tata letak %d%%",
+                $components['color'] ?? 0,
+                $components['size'] ?? 0,
+                $components['flower_shape'] ?? 0,
+                $components['layout'] ?? 0
+            );
+        }
+
+        if (!$message) {
+            $message = Message::create([
+                'conversation_id' => $conversation->id,
+                'sender_type' => 'admin',
+                'content' => $caption,
+                'message_type' => 'image',
+                'delivery_status' => 'failed',
+                'metadata' => [
+                    'internal_visual_review' => true,
+                    'visual_match' => $match,
+                ],
+            ]);
+            $event->forceFill(['review_message_id' => $message->id])->save();
+        }
+
+        if (!$message->whatsapp_message_id) {
+            $wamid = $cloudApi->sendUploadedImage($reviewNumber, $imageContents, $mimeType, $caption);
+            $message->forceFill([
+                'whatsapp_message_id' => $wamid,
+                'delivery_status' => 'sent',
+            ])->save();
+        }
+
+        $event->forceFill(['visual_review_sent_at' => now()])->save();
+    }
+
+    private function sendOfferShowcase(
+        WhatsAppWebhookEvent $event,
+        Customer $customer,
+        Conversation $conversation,
+        PartnerProduct $offer,
+        WhatsAppCloudApiService $cloudApi
+    ): void {
+        $imageMessage = $event->showcase_message_id
+            ? Message::find($event->showcase_message_id)
+            : null;
+
+        if ($imageMessage?->whatsapp_message_id) {
+            return;
+        }
+
+        if (!$imageMessage) {
+            $image = $offer->showcaseImage;
+            if (!$image || $image->disk !== 'public') {
+                throw new \RuntimeException('Matched published offer is missing its public showcase image.');
+            }
+
+            $imageMessage = Message::create([
+                'conversation_id' => $conversation->id,
+                'sender_type' => 'ai',
+                'content' => $offer->product->name.' - '.$offer->design_name,
+                'message_type' => 'image',
+                'media_url' => Storage::disk('public')->url($image->image_path),
+                'delivery_status' => 'failed',
+                'metadata' => [
+                    'catalog_showcase' => true,
+                    'partner_product_id' => $offer->id,
+                    'visual_match_event_id' => $event->id,
+                ],
+            ]);
+            $event->forceFill(['showcase_message_id' => $imageMessage->id])->save();
+        }
+
+        $wamid = $cloudApi->sendImage(
+            $customer->whatsapp_number,
+            (string) $imageMessage->media_url,
+            (string) $imageMessage->content
+        );
+        $imageMessage->forceFill([
+            'whatsapp_message_id' => $wamid,
+            'delivery_status' => 'sent',
+        ])->save();
+    }
+
+    private function sendTextReply(
+        WhatsAppWebhookEvent $event,
+        Message $message,
+        string $recipient,
+        WhatsAppCloudApiService $cloudApi
+    ): void {
+        if ($message->whatsapp_message_id) {
+            return;
+        }
+
+        $message->forceFill(['delivery_status' => 'failed'])->save();
+        $wamid = $cloudApi->sendText($recipient, (string) $message->content);
+        $message->forceFill([
+            'whatsapp_message_id' => $wamid,
+            'delivery_status' => 'sent',
+        ])->save();
+        $event->refresh();
+    }
+
+    private function sendCatalogShowcase(
+        WhatsAppWebhookEvent $event,
+        Customer $customer,
+        Conversation $conversation,
+        string $query,
+        AIServiceInterface $aiService,
+        ProductSearchService $productSearch,
+        WhatsAppCloudApiService $cloudApi
+    ): void {
+        if ($event->showcase_message_id) {
+            $imageMessage = Message::find($event->showcase_message_id);
+            if ($imageMessage?->whatsapp_message_id) {
+                return;
+            }
+        } else {
+            $entities = $aiService->extractEntities($query);
+            $criteria = ['limit' => 5];
+            if (!empty($entities['product_codes'])) {
+                $criteria['product_code'] = $entities['product_codes'][0];
+            } elseif (!empty($entities['categories'])) {
+                $criteria['category'] = $entities['categories'][0];
+            } elseif (!empty($conversation->context_data['preferred_category'])) {
+                $criteria['category'] = $conversation->context_data['preferred_category'];
+            } elseif (!empty($conversation->context_data['customer_occasion'])) {
+                $criteria['search_text'] = match ($conversation->context_data['customer_occasion']) {
+                    'pernikahan' => 'wedding pernikahan',
+                    'duka cita' => 'duka cita berduka belasungkawa',
+                    'ulang tahun' => 'ulang tahun birthday',
+                    'wisuda' => 'wisuda kelulusan graduation',
+                    'grand opening' => 'grand opening pembukaan',
+                    'anniversary' => 'anniversary hari jadi',
+                    default => $conversation->context_data['customer_occasion'],
+                };
+            }
+
+            $products = $productSearch->searchForAI($criteria);
+            $image = $this->firstPublicShowcase($products);
+            if ($image === null) {
+                return;
+            }
+
+            $imageMessage = Message::create([
+                'conversation_id' => $conversation->id,
+                'sender_type' => 'ai',
+                'content' => $image['caption'],
+                'message_type' => 'image',
+                'media_url' => $image['url'],
+                'delivery_status' => 'failed',
+                'metadata' => [
+                    'catalog_showcase' => true,
+                    'partner_product_id' => $image['partner_product_id'],
+                ],
+            ]);
+
+            $event->forceFill(['showcase_message_id' => $imageMessage->id])->save();
+        }
+
+        $wamid = $cloudApi->sendImage(
+            $customer->whatsapp_number,
+            (string) $imageMessage->media_url,
+            (string) $imageMessage->content
+        );
+        $imageMessage->forceFill([
+            'whatsapp_message_id' => $wamid,
+            'delivery_status' => 'sent',
+        ])->save();
+    }
+
+    private function firstPublicShowcase(array $products): ?array
+    {
+        foreach ($products as $productData) {
+            $offer = PartnerProduct::query()
+                ->published()
+                ->with('showcaseImage')
+                ->where('product_id', $productData['id'])
+                ->orderBy('id')
+                ->first();
+
+            $image = $offer?->showcaseImage;
+            if (!$image || $image->disk !== 'public') {
+                continue;
+            }
+
+            return [
+                'partner_product_id' => $offer->id,
+                'url' => Storage::disk('public')->url($image->image_path),
+                'caption' => trim($productData['name'].' - '.$offer->design_name),
+            ];
+        }
+
+        return null;
+    }
+
+    private function sendStockRequests(
+        WhatsAppWebhookEvent $event,
+        Customer $customer,
+        Conversation $conversation,
+        string $body,
+        AIServiceInterface $aiService,
+        ProductSearchService $productSearch,
+        WhatsAppCloudApiService $cloudApi,
+        WhatsAppPhoneNumber $phoneNumbers
+    ): string {
+        $entities = $aiService->extractEntities($body);
+        $location = $entities['locations'][0] ?? null;
+
+        if (!$location) {
+            return 'missing_area';
+        }
+
+        $criteria = ['limit' => 5];
+        if (!empty($entities['product_codes'])) {
+            $criteria['product_code'] = $entities['product_codes'][0];
+        } else {
+            $searchText = preg_replace(
+                '/\b(berapa|harga|produk|tolong|saya|mau|ingin|ada|apakah|tersedia|stok|kode|nama|cari|untuk|yang|di|dari|dong)\b/iu',
+                ' ',
+                $body
+            );
+            $searchText = preg_replace('/\b(malang|surabaya|sidoarjo|jakarta|bandung|yogyakarta|semarang)\b/iu', ' ', $searchText);
+            $criteria['search_text'] = trim(preg_replace('/\s+/', ' ', (string) $searchText));
+
+            if (!empty($entities['categories'])) {
+                $criteria['category'] = $entities['categories'][0];
+            }
+        }
+
+        $products = $productSearch->searchForAI($criteria);
+        if (count($products) !== 1) {
+            return 'product_not_unique';
+        }
+
+        $product = Product::with('category')->find($products[0]['id']);
+        if (!$product) {
+            return 'product_not_found';
+        }
+
+        $offers = PartnerProduct::query()
+            ->published()
+            ->with('partner')
+            ->where('product_id', $product->id)
+            ->get()
+            ->filter(function (PartnerProduct $offer) use ($location): bool {
+                if (!$offer->partner?->communication_consent) {
+                    return false;
+                }
+
+                foreach ($offer->service_areas ?? [] as $area) {
+                    if (mb_strtolower((string) $area) === mb_strtolower($location)) {
+                        return true;
+                    }
+                }
+
+                return false;
+            })
+            ->groupBy('partner_id');
+
+        $hasSentRequest = StockRequest::where('whatsapp_webhook_event_id', $event->id)
+            ->where('product_id', $product->id)
+            ->where('status', StockRequestStatus::SentToPartner->value)
+            ->exists();
+
+        if ($offers->isEmpty()) {
+            return $hasSentRequest ? 'requested' : 'no_partner';
+        }
+
+        foreach ($offers as $partnerOffers) {
+            /** @var PartnerProduct $firstOffer */
+            $firstOffer = $partnerOffers->first();
+            $partner = $firstOffer->partner;
+            $request = StockRequest::firstOrCreate(
+                [
+                    'whatsapp_webhook_event_id' => $event->id,
+                    'partner_id' => $partner->id,
+                    'product_id' => $product->id,
+                ],
+                [
+                    'customer_id' => $customer->id,
+                    'conversation_id' => $conversation->id,
+                    'status' => StockRequestStatus::Pending->value,
+                    'requested_info' => [
+                        'reference_code' => 'FGSR-'.$event->id.'-'.$partner->id,
+                        'partner_product_ids' => $partnerOffers->pluck('id')->values()->all(),
+                        'location' => $location,
+                    ],
+                    'expires_at' => now()->addDay(),
+                ]
+            );
+
+            if ($request->status === StockRequestStatus::SentToPartner) {
+                $hasSentRequest = true;
+                continue;
+            }
+
+            $referenceCode = 'FGSR-'.$request->id;
+            $message = $aiService->generateStockInquiryMessage(
+                [
+                    'code' => $product->code,
+                    'name' => $product->name,
+                    'category' => $product->category?->name ?? 'Tidak ditentukan',
+                ],
+                ['name' => $partner->business_name],
+                ['location' => $location]
+            )."\n\nKode referensi: {$referenceCode}. Mohon sertakan kode ini dalam balasan.";
+
+            $cloudApi->sendText($partner->whatsapp_number, $message);
+
+            $request->forceFill([
+                'status' => StockRequestStatus::SentToPartner,
+                'sent_to_partner_at' => now(),
+                'requested_info' => array_merge($request->requested_info ?? [], [
+                    'reference_code' => $referenceCode,
+                ]),
+            ])->save();
+            $hasSentRequest = true;
+        }
+
+        return $hasSentRequest ? 'requested' : 'no_partner';
+    }
+
+    private function processPartnerReply(
+        WhatsAppWebhookEvent $event,
+        array $payload,
+        Partner $partner,
+        AIServiceInterface $aiService,
+        WhatsAppPhoneNumber $phoneNumbers,
+        WhatsAppCloudApiService $cloudApi
+    ): void {
+        $body = trim((string) ($payload['body'] ?? ''));
+        if (preg_match('/\bFGDQ-(\d+)\b/i', $body, $deliveryMatches)) {
+            $this->processDeliveryQuoteReply(
+                $event,
+                $payload,
+                $partner,
+                (int) $deliveryMatches[1],
+                $body,
+                $phoneNumbers,
+                $cloudApi
+            );
+            return;
+        }
+
+        $referenceId = null;
+        if (preg_match('/\bFGSR-(\d+)\b/i', $body, $matches)) {
+            $referenceId = (int) $matches[1];
+        }
+
+        $requests = StockRequest::query()
+            ->where('partner_id', $partner->id)
+            ->whereIn('status', [
+                StockRequestStatus::Pending->value,
+                StockRequestStatus::SentToPartner->value,
+            ])
+            ->where(function (Builder $query): void {
+                $query->whereNull('expires_at')->orWhere('expires_at', '>', now());
+            })
+            ->with('conversation')
+            ->get();
+
+        $stockRequest = $referenceId !== null
+            ? $requests->first(fn (StockRequest $candidate): bool => $candidate->id === $referenceId)
+            : ($requests->count() === 1 ? $requests->first() : null);
+
+        if (!$stockRequest || !$stockRequest->conversation) {
+            Log::warning('WhatsApp partner reply could not be matched to one pending stock request.', [
+                'partner_id' => $partner->id,
+                'event_id' => $event->id,
+                'request_count' => $requests->count(),
+                'has_reference' => $referenceId !== null,
+            ]);
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        $messageData = $payload['message'] ?? [];
+        $partnerMessage = Message::firstOrCreate(
+            ['whatsapp_message_id' => $event->wamid],
+            [
+                'conversation_id' => $stockRequest->conversation_id,
+                'sender_type' => 'partner',
+                'content' => $body !== '' ? $body : null,
+                'message_type' => $this->databaseMessageType($payload['message_type'] ?? 'text'),
+                'delivery_status' => 'sent',
+                'metadata' => [
+                    'partner_id' => $partner->id,
+                    'stock_request_id' => $stockRequest->id,
+                ],
+            ]
+        );
+        $stockRequest->conversation?->forceFill(['last_message_at' => $partnerMessage->created_at])->save();
+
+        $parsed = $aiService->parsePartnerResponse($body);
+        $availability = match ($parsed['availability'] ?? null) {
+            Availability::Available->value => Availability::Available->value,
+            Availability::NotAvailable->value => Availability::NotAvailable->value,
+            Availability::PreOrder->value => Availability::PreOrder->value,
+            default => null,
+        };
+
+        if ($availability !== null) {
+            $stockResponse = StockResponse::firstOrCreate(
+                ['whatsapp_webhook_event_id' => $event->id],
+                [
+                    'stock_request_id' => $stockRequest->id,
+                    'partner_id' => $partner->id,
+                    'availability' => $availability,
+                    'confirmed_price' => $parsed['price'] ?? null,
+                    'production_estimate_hours' => $parsed['production_hours'] ?? null,
+                    'original_partner_response' => $body,
+                    'parsed_data' => $parsed,
+                    'confirmation_at' => now(),
+                ]
+            );
+
+            $stockRequest->forceFill(['status' => StockRequestStatus::PartnerResponded])->save();
+            $event->forceFill(['stock_response_id' => $stockResponse->id])->save();
+        }
+
+        $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+    }
+
+    private function processDeliveryQuoteReply(
+        WhatsAppWebhookEvent $event,
+        array $payload,
+        Partner $partner,
+        int $quoteId,
+        string $body,
+        WhatsAppPhoneNumber $phoneNumbers,
+        WhatsAppCloudApiService $cloudApi
+    ): void {
+        $quote = DeliveryQuote::with([
+            'partnerProduct.product',
+            'partnerProduct.partner',
+            'customer',
+            'conversation',
+        ])->find($quoteId);
+
+        if (
+            $quote
+            && in_array($quote->status, ['requested', 'needs_clarification'], true)
+            && $quote->expires_at?->isPast()
+        ) {
+            $quote->forceFill(['status' => 'expired'])->save();
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        if (
+            !$quote
+            || $quote->partnerProduct?->partner_id !== $partner->id
+            || !in_array($quote->status, ['requested', 'needs_clarification'], true)
+            || !$quote->customer
+            || !$quote->conversation
+        ) {
+            Log::warning('WhatsApp delivery quote reply could not be matched to an active request.', [
+                'event_id' => $event->id,
+                'partner_id' => $partner->id,
+                'delivery_quote_id' => $quoteId,
+            ]);
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        Message::firstOrCreate(
+            ['whatsapp_message_id' => $event->wamid],
+            [
+                'conversation_id' => $quote->conversation_id,
+                'sender_type' => 'partner',
+                'content' => $body !== '' ? $body : null,
+                'message_type' => $this->databaseMessageType($payload['message_type'] ?? 'text'),
+                'delivery_status' => 'sent',
+                'metadata' => [
+                    'partner_id' => $partner->id,
+                    'delivery_quote_id' => $quote->id,
+                ],
+            ]
+        );
+
+        $fee = $this->parseDeliveryFee($body);
+        $quote->forceFill([
+            'partner_response' => $body,
+            'partner_response_event_id' => $event->id,
+        ])->save();
+
+        if ($fee === null) {
+            $quote->forceFill(['status' => 'needs_clarification'])->save();
+            $cloudApi->sendText(
+                $partner->whatsapp_number,
+                "Terima kasih. Mohon kirim ulang estimasi dengan format: FGDQ-{$quote->id} ONGKIR: [nominal rupiah], misalnya FGDQ-{$quote->id} ONGKIR: 25000."
+            );
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        $quote->forceFill([
+            'status' => 'responded',
+            'quoted_fee' => $fee,
+            'responded_at' => now(),
+        ])->save();
+
+        $product = $quote->partnerProduct->product;
+        $reply = sprintf(
+            'Estimasi ongkos kirim untuk %s (%s) ke %s adalah Rp %s. Ini merupakan estimasi yang kami terima dan belum menjadi konfirmasi pesanan; admin Floragate akan mengonfirmasi total biaya sebelum pesanan dilanjutkan.',
+            $product->name,
+            $product->code,
+            $quote->service_area,
+            number_format($fee, 0, ',', '.')
+        );
+
+        $responseMessage = $event->response_message_id
+            ? Message::find($event->response_message_id)
+            : null;
+        if (!$responseMessage) {
+            $responseMessage = Message::create([
+                'conversation_id' => $quote->conversation_id,
+                'sender_type' => 'ai',
+                'content' => $reply,
+                'message_type' => 'text',
+                'delivery_status' => 'failed',
+                'metadata' => ['delivery_quote_id' => $quote->id],
+            ]);
+            $event->forceFill(['response_message_id' => $responseMessage->id])->save();
+        }
+
+        $this->sendTextReply($event, $responseMessage, $quote->customer->whatsapp_number, $cloudApi);
+        $quote->conversation->forceFill(['last_message_at' => now()])->save();
+        $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+    }
+
+    private function parseDeliveryFee(string $body): ?int
+    {
+        if (
+            preg_match('/\d[\d.,]*\s*-\s*\d[\d.,]*/', $body)
+            || preg_match('/\b(?:rb|ribu|k)\b/i', $body)
+        ) {
+            return null;
+        }
+
+        if (!preg_match(
+            '/\b(?:ongkir|ongkos\s+kirim|biaya\s+(?:kirim|pengiriman))\s*[:=]\s*(?:rp\s*)?([\d][\d.,]*)\b/iu',
+            $body,
+            $matches
+        )) {
+            return null;
+        }
+
+        $digits = preg_replace('/\D/', '', $matches[1]);
+        if (!is_string($digits) || $digits === '') {
+            return null;
+        }
+
+        $fee = (int) $digits;
+
+        return $fee > 0 && $fee <= 50000000 ? $fee : null;
+    }
+
+    private function storeConversationMessage(
+        WhatsAppWebhookEvent $event,
+        array $payload,
+        string $senderType,
+        WhatsAppPhoneNumber $phoneNumbers
+    ): array {
+        return DB::transaction(function () use ($event, $payload, $senderType, $phoneNumbers): array {
+            $phone = $phoneNumbers->normalize((string) ($payload['phone'] ?? ''));
+            if ($phone === null) {
+                throw new \UnexpectedValueException('Webhook event does not contain a valid phone number.');
+            }
+
+            $phoneVariants = [$phone, substr($phone, 1)];
+            if (str_starts_with($phone, '+62')) {
+                $phoneVariants[] = '0'.substr($phone, 3);
+            }
+            $customer = Customer::withTrashed()
+                ->whereIn('whatsapp_number', array_unique($phoneVariants))
+                ->first();
+            if (!$customer) {
+                $customer = Customer::create([
+                    'name' => $payload['contact_name'] ?? 'Pelanggan WhatsApp',
+                    'whatsapp_number' => $phone,
+                    'is_active' => true,
+                ]);
+            } elseif ($customer->trashed()) {
+                $customer->restore();
+            }
+
+            $conversation = $customer->conversations()->latest('id')->first();
+            $conversationStatus = $conversation?->status?->value ?? $conversation?->status;
+            if (!$conversation || $conversationStatus === 'completed') {
+                $conversation = $customer->conversations()->create([
+                    'status' => 'active',
+                    'ai_enabled' => true,
+                    'last_message_at' => now(),
+                ]);
+            }
+
+            $body = trim((string) ($payload['body'] ?? ''));
+            $message = Message::firstOrCreate(
+                ['whatsapp_message_id' => $event->wamid],
+                [
+                    'conversation_id' => $conversation->id,
+                    'sender_type' => $senderType,
+                    'content' => $body !== '' ? $body : null,
+                    'message_type' => $this->databaseMessageType($payload['message_type'] ?? 'text'),
+                    'delivery_status' => 'sent',
+                    'metadata' => [
+                        'webhook_event_id' => $event->id,
+                        'whatsapp_echo' => $senderType === 'admin',
+                    ],
+                ]
+            );
+
+            return [$customer, $conversation, $message];
+        });
+    }
+
+    private function findPartnerByPhone(string $phone, WhatsAppPhoneNumber $phoneNumbers): ?Partner
+    {
+        $normalized = $phoneNumbers->normalize($phone);
+        if ($normalized === null) {
+            return null;
+        }
+
+        return Partner::withTrashed()->get()->first(
+            fn (Partner $partner): bool => $phoneNumbers->normalize($partner->whatsapp_number) === $normalized
+        );
+    }
+
+    private function databaseMessageType(string $messageType): string
+    {
+        return in_array($messageType, ['text', 'image', 'document', 'audio', 'video'], true)
+            ? $messageType
+            : 'text';
+    }
+}
