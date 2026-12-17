@@ -508,6 +508,11 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                 'partner_request_message_id' => $wamid,
                 'requested_at' => now(),
             ])->save();
+            Log::info('WhatsApp delivery quote request submitted to partner.', [
+                'delivery_quote_id' => $quote->id,
+                'partner_id' => $offer->partner_id,
+                'whatsapp_message_id' => $wamid,
+            ]);
         }
 
     }

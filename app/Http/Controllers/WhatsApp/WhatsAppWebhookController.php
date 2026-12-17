@@ -53,9 +53,12 @@ class WhatsAppWebhookController extends Controller
             return response()->json(['message' => 'Invalid webhook signature.'], 401);
         }
 
+        $payload = $request->json()->all();
+        $this->logOutgoingMessageStatuses($payload);
+
         try {
-            DB::transaction(function () use ($request, $phoneNumbers): void {
-                foreach ($this->messagesFromPayload($request->json()->all()) as $messageData) {
+            DB::transaction(function () use ($payload, $phoneNumbers): void {
+                foreach ($this->messagesFromPayload($payload) as $messageData) {
                     $normalizedPhone = $phoneNumbers->normalize($messageData['phone']);
                     $wamid = $messageData['message']['id'] ?? null;
 
@@ -110,6 +113,47 @@ class WhatsAppWebhookController extends Controller
         }
 
         return response()->json(['status' => 'accepted'], 200);
+    }
+
+    private function logOutgoingMessageStatuses(array $payload): void
+    {
+        foreach ($payload['entry'] ?? [] as $entry) {
+            foreach ($entry['changes'] ?? [] as $change) {
+                if (($change['field'] ?? null) !== 'messages') {
+                    continue;
+                }
+
+                foreach ($change['value']['statuses'] ?? [] as $status) {
+                    $messageId = $status['id'] ?? null;
+                    $deliveryStatus = $status['status'] ?? null;
+                    if (!is_string($messageId) || !is_string($deliveryStatus)) {
+                        continue;
+                    }
+
+                    $errors = [];
+                    foreach ($status['errors'] ?? [] as $error) {
+                        if (!is_array($error)) {
+                            continue;
+                        }
+
+                        $errors[] = array_filter([
+                            'code' => $error['code'] ?? null,
+                            'title' => $error['title'] ?? null,
+                        ], static fn (mixed $value): bool => $value !== null);
+                    }
+
+                    Log::log(
+                        $deliveryStatus === 'failed' ? 'warning' : 'info',
+                        'WhatsApp outgoing message status received.',
+                        [
+                            'whatsapp_message_id' => $messageId,
+                            'status' => $deliveryStatus,
+                            'errors' => $errors,
+                        ]
+                    );
+                }
+            }
+        }
     }
 
     private function messagesFromPayload(array $payload): \Generator

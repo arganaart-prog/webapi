@@ -25,6 +25,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -95,6 +96,41 @@ class WhatsAppWebhookTest extends TestCase
         ], '{"entry":[]}')->assertUnauthorized();
 
         $this->assertDatabaseCount('whatsapp_webhook_events', 0);
+    }
+
+    public function test_outgoing_whatsapp_delivery_status_is_logged(): void
+    {
+        Log::shouldReceive('log')
+            ->once()
+            ->with(
+                'warning',
+                'WhatsApp outgoing message status received.',
+                \Mockery::on(fn (array $context): bool =>
+                    $context['whatsapp_message_id'] === 'wamid.partner-request'
+                    && $context['status'] === 'failed'
+                    && $context['errors'][0]['code'] === 131047
+                )
+            );
+        $body = json_encode([
+            'entry' => [[
+                'changes' => [[
+                    'field' => 'messages',
+                    'value' => [
+                        'statuses' => [[
+                            'id' => 'wamid.partner-request',
+                            'status' => 'failed',
+                            'errors' => [['code' => 131047, 'title' => 'Delivery failed']],
+                        ]],
+                    ],
+                ]],
+            ]],
+        ], JSON_THROW_ON_ERROR);
+        $signature = 'sha256='.hash_hmac('sha256', $body, 'app-secret-test');
+
+        $this->call('POST', '/api/webhook/whatsapp', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => $signature,
+        ], $body)->assertOk();
     }
 
     public function test_admin_echo_is_saved_and_pauses_bot_for_two_minutes(): void
