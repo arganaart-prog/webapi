@@ -22,7 +22,7 @@ class AdminCategoryManagementTest extends TestCase
             'description' => 'Rangkaian untuk berbagai acara.',
             'sort_order' => 2,
             'is_active' => 1,
-        ])->assertRedirect();
+        ])->assertRedirect()->assertSessionHasNoErrors();
 
         $category = Category::firstOrFail();
         $this->assertSame('bunga-papan-premium', $category->slug);
@@ -40,7 +40,7 @@ class AdminCategoryManagementTest extends TestCase
         ]);
     }
 
-    public function test_admin_can_upload_and_delete_category_catalog_image(): void
+    public function test_admin_can_upload_multiple_category_catalog_images_and_delete_selected_image(): void
     {
         Storage::fake('public');
         $admin = $this->createAdmin();
@@ -50,25 +50,28 @@ class AdminCategoryManagementTest extends TestCase
             'description' => 'Pilihan katalog wedding.',
             'sort_order' => 1,
             'is_active' => 1,
-            'catalog_image' => UploadedFile::fake()->image('wedding-catalog.jpg', 800, 800),
-        ])->assertRedirect();
+            'catalog_images' => [
+                UploadedFile::fake()->image('wedding-catalog-1.jpg', 800, 800)->size(11000),
+                UploadedFile::fake()->image('wedding-catalog-2.jpg', 800, 800),
+            ],
+        ])->assertRedirect()->assertSessionHasNoErrors();
 
         $category = Category::firstOrFail();
-        $this->assertSame('public', $category->catalog_image_disk);
-        $this->assertNotNull($category->catalog_image_path);
-        Storage::disk('public')->assertExists($category->catalog_image_path);
+        $catalogImages = $category->catalogImages;
+        $this->assertCount(2, $catalogImages);
+        $this->assertSame('public', $catalogImages[0]->disk);
+        Storage::disk('public')->assertExists($catalogImages[0]->image_path);
 
         $this->actingAs($admin)->put(route('admin.categories.update', $category), [
             'name' => 'Bunga Papan Wedding',
             'description' => 'Pilihan katalog wedding.',
             'sort_order' => 1,
             'is_active' => 1,
-            'delete_catalog_image' => 1,
+            'delete_catalog_images' => [$catalogImages[0]->id],
         ])->assertRedirect();
 
-        $category->refresh();
-        $this->assertNull($category->catalog_image_path);
-        $this->assertNull($category->catalog_image_disk);
+        $this->assertCount(1, $category->catalogImages()->get());
+        Storage::disk('public')->assertMissing($catalogImages[0]->image_path);
     }
 
     public function test_deactivating_a_category_keeps_its_record(): void

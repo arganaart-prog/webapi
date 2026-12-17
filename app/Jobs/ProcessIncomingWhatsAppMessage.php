@@ -239,15 +239,25 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             );
             $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
 
-            $this->sendCatalogShowcase(
-                $event,
-                $customer,
-                $conversation,
-                (string) $customerMessage->content,
-                $aiService,
-                $productSearch,
-                $cloudApi
-            );
+            if ($this->isFlowerBoardCatalogRequest($body, $contextData)) {
+                $this->sendCompleteFlowerBoardCatalog(
+                    $event,
+                    $customer,
+                    $conversation,
+                    $occasion,
+                    $cloudApi
+                );
+            } else {
+                $this->sendCatalogShowcase(
+                    $event,
+                    $customer,
+                    $conversation,
+                    (string) $customerMessage->content,
+                    $aiService,
+                    $productSearch,
+                    $cloudApi
+                );
+            }
 
             $conversation->forceFill(['last_message_at' => now()])->save();
             $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
@@ -512,6 +522,218 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         }
 
         return 'Baik, pesanan Anda telah dicatat untuk konfirmasi lanjutan. Tim kami akan memeriksa detail, harga final, waktu produksi, dan pengiriman sebelum pesanan dipastikan.';
+    }
+
+    private function sendCategoryCatalogImages(
+        WhatsAppWebhookEvent $event,
+        Customer $customer,
+        Conversation $conversation,
+        Category $category,
+        \Illuminate\Support\Collection $images,
+        WhatsAppCloudApiService $cloudApi
+    ): void {
+        $total = $images->count();
+        foreach ($images as $index => $image) {
+            $message = Message::query()
+                ->where('conversation_id', $conversation->id)
+                ->where('metadata->category_catalog_event_id', $event->id)
+                ->where('metadata->category_catalog_image_id', $image->id)
+                ->first();
+
+            if (!$message) {
+                $message = Message::create([
+                    'conversation_id' => $conversation->id,
+                    'sender_type' => 'ai',
+                    'content' => sprintf('Katalog %s (%d/%d).', $category->name, $index + 1, $total),
+                    'message_type' => 'image',
+                    'media_url' => Storage::disk('public')->url($image->image_path),
+                    'delivery_status' => 'failed',
+                    'metadata' => [
+                        'category_catalog' => true,
+                        'category_id' => $category->id,
+                        'category_catalog_event_id' => $event->id,
+                        'category_catalog_image_id' => $image->id,
+                    ],
+                ]);
+            }
+
+            if ($index === 0 && !$event->showcase_message_id) {
+                $event->forceFill(['showcase_message_id' => $message->id])->save();
+            }
+
+            if ($message->whatsapp_message_id) {
+                continue;
+            }
+
+            $wamid = $cloudApi->sendImage(
+                $customer->whatsapp_number,
+                (string) $message->media_url,
+                (string) $message->content
+            );
+            $message->forceFill([
+                'whatsapp_message_id' => $wamid,
+                'delivery_status' => 'sent',
+            ])->save();
+        }
+    }
+
+    private function isFlowerBoardCatalogRequest(string $body, array $contextData): bool
+    {
+        if (str_contains(mb_strtolower($body), 'bunga papan')
+            || str_contains(mb_strtolower((string) ($contextData['preferred_category'] ?? '')), 'bunga papan')) {
+            return true;
+        }
+
+        if (!empty($contextData['selected_product_id'])) {
+            return Product::query()
+                ->whereKey($contextData['selected_product_id'])
+                ->whereHas('category', fn (Builder $query) => $query->whereRaw('LOWER(name) LIKE ?', ['%bunga papan%']))
+                ->exists();
+        }
+
+        return false;
+    }
+
+    private function sendCompleteFlowerBoardCatalog(
+        WhatsAppWebhookEvent $event,
+        Customer $customer,
+        Conversation $conversation,
+        string $occasion,
+        WhatsAppCloudApiService $cloudApi
+    ): void {
+        $category = $this->findFlowerBoardCategoryForOccasion(
+            $occasion,
+            $conversation->context_data ?? []
+        );
+        if (!$category) {
+            Log::warning('No flower-board category was found for a catalog request.', [
+                'event_id' => $event->id,
+                'occasion' => $occasion,
+            ]);
+            return;
+        }
+
+        $catalogImages = $category->catalogImages()
+            ->where('disk', 'public')
+            ->get()
+            ->filter(fn ($image): bool => Storage::disk('public')->exists($image->image_path))
+            ->values();
+
+        if ($catalogImages->isNotEmpty()) {
+            $this->sendCategoryCatalogImages(
+                $event,
+                $customer,
+                $conversation,
+                $category,
+                $catalogImages,
+                $cloudApi
+            );
+            return;
+        }
+
+        $offers = PartnerProduct::query()
+            ->published()
+            ->with(['product', 'showcaseImage'])
+            ->whereHas('product', fn (Builder $query) => $query->where('category_id', $category->id))
+            ->orderBy('id')
+            ->get()
+            ->filter(fn (PartnerProduct $offer): bool =>
+                $offer->showcaseImage !== null
+                && $offer->showcaseImage->disk === 'public'
+                && Storage::disk('public')->exists($offer->showcaseImage->image_path)
+            )
+            ->values();
+
+        foreach ($offers as $index => $offer) {
+            $image = $offer->showcaseImage;
+            $message = Message::query()
+                ->where('conversation_id', $conversation->id)
+                ->where('metadata->complete_catalog_event_id', $event->id)
+                ->where('metadata->partner_product_id', $offer->id)
+                ->first();
+
+            if (!$message) {
+                $message = Message::create([
+                    'conversation_id' => $conversation->id,
+                    'sender_type' => 'ai',
+                    'content' => sprintf(
+                        '%s - %s (%d/%d)',
+                        $offer->product->name,
+                        $offer->design_name,
+                        $index + 1,
+                        $offers->count()
+                    ),
+                    'message_type' => 'image',
+                    'media_url' => Storage::disk('public')->url($image->image_path),
+                    'delivery_status' => 'failed',
+                    'metadata' => [
+                        'catalog_showcase' => true,
+                        'complete_catalog_event_id' => $event->id,
+                        'category_id' => $category->id,
+                        'partner_product_id' => $offer->id,
+                    ],
+                ]);
+            }
+
+            if ($index === 0 && !$event->showcase_message_id) {
+                $event->forceFill(['showcase_message_id' => $message->id])->save();
+            }
+
+            if ($message->whatsapp_message_id) {
+                continue;
+            }
+
+            $wamid = $cloudApi->sendImage(
+                $customer->whatsapp_number,
+                (string) $message->media_url,
+                (string) $message->content
+            );
+            $message->forceFill([
+                'whatsapp_message_id' => $wamid,
+                'delivery_status' => 'sent',
+            ])->save();
+        }
+    }
+
+    private function findFlowerBoardCategoryForOccasion(string $occasion, array $contextData): ?Category
+    {
+        $terms = match (mb_strtolower($occasion)) {
+            'pernikahan' => ['wedding', 'pernikahan'],
+            'duka cita' => ['duka cita', 'belasungkawa', 'duka'],
+            'ulang tahun' => ['ulang tahun', 'birthday'],
+            'wisuda' => ['wisuda', 'graduation'],
+            'grand opening' => ['grand opening', 'congratulations', 'opening'],
+            default => [$occasion],
+        };
+
+        $categories = Category::query()
+            ->active()
+            ->whereRaw('LOWER(name) LIKE ?', ['%bunga papan%'])
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($terms as $term) {
+            $matched = $categories->first(
+                fn (Category $category): bool => str_contains(mb_strtolower($category->name), mb_strtolower($term))
+            );
+            if ($matched) {
+                return $matched;
+            }
+        }
+
+        $preferred = mb_strtolower((string) ($contextData['preferred_category'] ?? ''));
+        if ($preferred !== '') {
+            $matched = $categories->first(
+                fn (Category $category): bool => str_contains(mb_strtolower($category->name), $preferred)
+                    || str_contains($preferred, mb_strtolower($category->name))
+            );
+            if ($matched) {
+                return $matched;
+            }
+        }
+
+        return $categories->first();
     }
 
     private function findCategoryForCatalogRequest(array $entities, array $contextData): ?Category
@@ -920,47 +1142,35 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         ProductSearchService $productSearch,
         WhatsAppCloudApiService $cloudApi
     ): void {
+        $entities = $aiService->extractEntities($query);
+        $category = $this->findCategoryForCatalogRequest(
+            $entities,
+            $conversation->context_data ?? []
+        );
+        $categoryImages = $category?->catalogImages()
+            ->where('disk', 'public')
+            ->get()
+            ->filter(fn ($image): bool => Storage::disk('public')->exists($image->image_path))
+            ->values();
+
+        if ($category && $categoryImages?->isNotEmpty()) {
+            $this->sendCategoryCatalogImages(
+                $event,
+                $customer,
+                $conversation,
+                $category,
+                $categoryImages,
+                $cloudApi
+            );
+            return;
+        }
+
         if ($event->showcase_message_id) {
             $imageMessage = Message::find($event->showcase_message_id);
             if ($imageMessage?->whatsapp_message_id) {
                 return;
             }
         } else {
-            $entities = $aiService->extractEntities($query);
-            $category = $this->findCategoryForCatalogRequest(
-                $entities,
-                $conversation->context_data ?? []
-            );
-            if ($category?->catalog_image_disk === 'public'
-                && $category->catalog_image_path
-                && Storage::disk('public')->exists($category->catalog_image_path)) {
-                $categoryUrl = Storage::disk('public')->url($category->catalog_image_path);
-                $imageMessage = Message::create([
-                    'conversation_id' => $conversation->id,
-                    'sender_type' => 'ai',
-                    'content' => 'Katalog pilihan untuk kategori '.$category->name.'.',
-                    'message_type' => 'image',
-                    'media_url' => $categoryUrl,
-                    'delivery_status' => 'failed',
-                    'metadata' => [
-                        'category_catalog' => true,
-                        'category_id' => $category->id,
-                    ],
-                ]);
-                $event->forceFill(['showcase_message_id' => $imageMessage->id])->save();
-
-                $wamid = $cloudApi->sendImage(
-                    $customer->whatsapp_number,
-                    $categoryUrl,
-                    (string) $imageMessage->content
-                );
-                $imageMessage->forceFill([
-                    'whatsapp_message_id' => $wamid,
-                    'delivery_status' => 'sent',
-                ])->save();
-                return;
-            }
-
             $criteria = ['limit' => 5];
             if (!empty($entities['product_codes'])) {
                 $criteria['product_code'] = $entities['product_codes'][0];

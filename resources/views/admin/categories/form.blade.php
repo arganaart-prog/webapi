@@ -29,18 +29,25 @@
             <textarea class="form-control" id="description" name="description" rows="3" maxlength="5000">{{ old('description', $category->description) }}</textarea>
         </div>
         <div class="mb-3">
-            <label class="form-label" for="catalog_image">Gambar katalog kategori</label>
-            @if ($category->catalog_image_disk === 'public' && $category->catalog_image_path)
-                <div class="mb-2">
-                    <img src="{{ \Illuminate\Support\Facades\Storage::disk('public')->url($category->catalog_image_path) }}" alt="Katalog {{ $category->name }}" style="max-width:240px; max-height:240px; object-fit:contain;">
-                </div>
-                <div class="form-check mb-2">
-                    <input class="form-check-input" id="delete_catalog_image" name="delete_catalog_image" type="checkbox" value="1">
-                    <label class="form-check-label" for="delete_catalog_image">Hapus gambar katalog saat ini</label>
-                </div>
+            <label class="form-label" for="catalog_images">Gambar katalog kategori</label>
+            @if ($category->exists)
+                @php($catalogImages = $category->catalogImages)
+                @if ($catalogImages->isNotEmpty())
+                    <div class="d-flex flex-wrap gap-3 mb-3">
+                        @foreach ($catalogImages as $image)
+                            <label class="border rounded p-2" style="width: 200px">
+                                <img src="{{ \Illuminate\Support\Facades\Storage::disk($image->disk)->url($image->image_path) }}" alt="Katalog {{ $category->name }}" style="width:100%; height:150px; object-fit:contain;">
+                                <span class="form-check mt-2">
+                                    <input class="form-check-input" name="delete_catalog_images[]" type="checkbox" value="{{ $image->id }}">
+                                    <span class="form-check-label">Hapus gambar ini</span>
+                                </span>
+                            </label>
+                        @endforeach
+                    </div>
+                @endif
             @endif
-            <input class="form-control" id="catalog_image" name="catalog_image" type="file" accept="image/jpeg,image/png,image/webp">
-            <div class="form-text">Unggah satu katalog/daftar pilihan untuk kategori ini. Maksimal 10 MB.</div>
+            <input class="form-control" id="catalog_images" name="catalog_images[]" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+            <div class="form-text">Bisa unggah hingga 10 gambar sekaligus, maksimal 25 MB per gambar. Gambar baru ditambahkan tanpa mengganti yang lama.</div>
         </div>
         <div class="row g-3">
             <div class="col-12 col-md-6">

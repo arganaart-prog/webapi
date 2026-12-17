@@ -45,6 +45,11 @@ class Category extends Model
         return $this->hasMany(Product::class);
     }
 
+    public function catalogImages()
+    {
+        return $this->hasMany(CategoryCatalogImage::class)->orderBy('sort_order')->orderBy('id');
+    }
+
     /**
      * Scope a query to only include active categories.
      */

@@ -3,6 +3,8 @@
 namespace App\Services\Catalog;
 
 use App\Models\PartnerProduct;
+use App\Models\Category;
+use App\Models\CategoryCatalogImage;
 use App\Models\Product;
 use App\Models\ProductImage;
 use Illuminate\Http\UploadedFile;
@@ -19,6 +21,7 @@ class ImageService
     public const MAX_OUTPUT_BYTES = 204800;
 
     private const MAX_UPLOAD_KILOBYTES = 10240;
+    private const MAX_CATEGORY_CATALOG_UPLOAD_KILOBYTES = 25600;
     private const MAX_IMAGE_PIXELS = 40000000;
     private const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
     private const ALLOWED_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'];
@@ -83,47 +86,44 @@ class ImageService
         return $uploadedImages;
     }
 
-    public function uploadCategoryCatalog(\App\Models\Category $category, UploadedFile $file): array
+    public function uploadCategoryCatalog(Category $category, array $files): array
     {
-        $this->validateImage($file);
-        $contents = $this->compressImage($file);
-        $directory = 'categories/'.$category->id.'/catalog';
-        $path = $directory.'/'.Str::uuid().'.jpg';
+        $uploaded = [];
+        $sortOrder = (int) $category->catalogImages()->max('sort_order') + 1;
 
-        if (!Storage::disk('public')->put($path, $contents)) {
-            throw new RuntimeException('Unable to store the category catalog image.');
+        foreach ($files as $file) {
+            if (!$file instanceof UploadedFile) {
+                throw new \InvalidArgumentException('Catalog uploads must be valid image files.');
+            }
+
+            $this->validateImage($file, self::MAX_CATEGORY_CATALOG_UPLOAD_KILOBYTES);
+            $contents = $this->compressImage($file);
+            $path = 'categories/'.$category->id.'/catalog/'.Str::uuid().'.jpg';
+
+            if (!Storage::disk('public')->put($path, $contents)) {
+                throw new RuntimeException('Unable to store the category catalog image.');
+            }
+
+            try {
+                $uploaded[] = CategoryCatalogImage::create([
+                    'category_id' => $category->id,
+                    'image_path' => $path,
+                    'disk' => 'public',
+                    'sort_order' => $sortOrder++,
+                ]);
+            } catch (Throwable $exception) {
+                $this->deleteStoredFile('public', $path);
+                throw $exception;
+            }
         }
 
-        if ($category->catalog_image_disk === 'public'
-            && $category->catalog_image_path
-            && Storage::disk('public')->exists($category->catalog_image_path)) {
-            Storage::disk('public')->delete($category->catalog_image_path);
-        }
-
-        $category->forceFill([
-            'catalog_image_path' => $path,
-            'catalog_image_disk' => 'public',
-        ])->save();
-
-        return [
-            'path' => $path,
-            'disk' => 'public',
-            'url' => Storage::disk('public')->url($path),
-        ];
+        return $uploaded;
     }
 
-    public function deleteCategoryCatalog(\App\Models\Category $category): void
+    public function deleteCategoryCatalogImage(CategoryCatalogImage $image): void
     {
-        if ($category->catalog_image_disk === 'public'
-            && $category->catalog_image_path
-            && Storage::disk('public')->exists($category->catalog_image_path)) {
-            Storage::disk('public')->delete($category->catalog_image_path);
-        }
-
-        $category->forceFill([
-            'catalog_image_path' => null,
-            'catalog_image_disk' => null,
-        ])->save();
+        $image->delete();
+        $this->deleteStoredFile($image->disk, $image->image_path);
     }
 
     public function deleteProductImage(ProductImage $productImage): bool
@@ -358,7 +358,10 @@ class ImageService
         return $image;
     }
 
-    private function validateImage(UploadedFile $file): void
+    private function validateImage(
+        UploadedFile $file,
+        int $maxUploadKilobytes = self::MAX_UPLOAD_KILOBYTES
+    ): void
     {
         $mime = strtolower((string) $file->getMimeType());
         $extension = strtolower($file->getClientOriginalExtension());
@@ -370,8 +373,9 @@ class ImageService
             throw new \InvalidArgumentException('Only JPEG, PNG, and WebP images are allowed.');
         }
 
-        if ($size === false || $size > self::MAX_UPLOAD_KILOBYTES * 1024) {
-            throw new \InvalidArgumentException('The source image must not exceed 10 MB.');
+        if ($size === false || $size > $maxUploadKilobytes * 1024) {
+            $maxMegabytes = (int) ($maxUploadKilobytes / 1024);
+            throw new \InvalidArgumentException("The source image must not exceed {$maxMegabytes} MB.");
         }
 
         if ($dimensions === false || ($dimensions[0] * $dimensions[1]) > self::MAX_IMAGE_PIXELS) {

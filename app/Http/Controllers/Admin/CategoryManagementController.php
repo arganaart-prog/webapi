@@ -9,6 +9,8 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Illuminate\View\View;
 
 class CategoryManagementController extends Controller
@@ -47,9 +49,7 @@ class CategoryManagementController extends Controller
     {
         $data = $this->validatedData($request);
         $category = Category::create($this->attributes($data));
-        if ($request->hasFile('catalog_image')) {
-            $images->uploadCategoryCatalog($category, $request->file('catalog_image'));
-        }
+        $this->saveCatalogImages($category, $data, $images);
 
         return redirect()
             ->route('admin.categories.edit', $category)
@@ -68,12 +68,13 @@ class CategoryManagementController extends Controller
 
     public function update(Request $request, Category $category, ImageService $images): RedirectResponse
     {
-        $category->update($this->attributes($this->validatedData($request, $category)));
-        if ($request->boolean('delete_catalog_image') && !$request->hasFile('catalog_image')) {
-            $images->deleteCategoryCatalog($category);
-        } elseif ($request->hasFile('catalog_image')) {
-            $images->uploadCategoryCatalog($category, $request->file('catalog_image'));
+        $data = $this->validatedData($request, $category);
+        $category->update($this->attributes($data));
+        foreach ($data['delete_catalog_images'] ?? [] as $imageId) {
+            $image = $category->catalogImages()->whereKey($imageId)->firstOrFail();
+            $images->deleteCategoryCatalogImage($image);
         }
+        $this->saveCatalogImages($category, $data, $images);
 
         return redirect()
             ->route('admin.categories.edit', $category)
@@ -89,7 +90,7 @@ class CategoryManagementController extends Controller
             ->with('success', 'Kategori dinonaktifkan. Produk dan histori tetap tersimpan.');
     }
 
-    public function destroy(Category $category): RedirectResponse
+    public function destroy(Category $category, ImageService $images): RedirectResponse
     {
         if ($category->products()->exists()) {
             return redirect()
@@ -97,6 +98,9 @@ class CategoryManagementController extends Controller
                 ->with('error', 'Kategori tidak dapat dihapus permanen karena masih digunakan oleh produk.');
         }
 
+        foreach ($category->catalogImages as $image) {
+            $images->deleteCategoryCatalogImage($image);
+        }
         $category->forceDelete();
 
         return redirect()
@@ -115,9 +119,21 @@ class CategoryManagementController extends Controller
             'description' => ['nullable', 'string', 'max:5000'],
             'sort_order' => ['nullable', 'integer', 'min:0', 'max:1000000'],
             'is_active' => ['sometimes', 'boolean'],
-            'catalog_image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:10240'],
-            'delete_catalog_image' => ['sometimes', 'boolean'],
+            'catalog_images' => ['nullable', 'array', 'max:10'],
+            'catalog_images.*' => ['image', 'mimes:jpg,jpeg,png,webp', 'max:25600'],
+            'delete_catalog_images' => ['nullable', 'array'],
+            'delete_catalog_images.*' => ['required', 'integer'],
         ]);
+        $catalogFiles = array_filter($request->file('catalog_images', []));
+        $totalCatalogBytes = array_sum(array_map(
+            static fn ($file): int => (int) $file->getSize(),
+            $catalogFiles
+        ));
+        if ($totalCatalogBytes > 35 * 1024 * 1024) {
+            throw ValidationException::withMessages([
+                'catalog_images' => 'Total ukuran gambar dalam satu unggahan tidak boleh lebih dari 35 MB. Unggah sebagian gambar terlebih dahulu.',
+            ]);
+        }
 
         $data['slug'] = Str::slug(($data['slug'] ?? '') ?: $data['name']);
         validator($data, [
@@ -125,6 +141,25 @@ class CategoryManagementController extends Controller
         ])->validate();
 
         return $data;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function saveCatalogImages(Category $category, array $data, ImageService $images): void
+    {
+        $files = array_values(array_filter($data['catalog_images'] ?? []));
+        if ($files === []) {
+            return;
+        }
+
+        try {
+            $images->uploadCategoryCatalog($category, $files);
+        } catch (\InvalidArgumentException|RuntimeException $exception) {
+            throw ValidationException::withMessages([
+                'catalog_images' => $exception->getMessage(),
+            ]);
+        }
     }
 
     /**

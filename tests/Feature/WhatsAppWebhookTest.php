@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Jobs\ProcessIncomingWhatsAppMessage;
 use App\Models\Category;
+use App\Models\CategoryCatalogImage;
 use App\Models\Conversation;
 use App\Models\Customer;
 use App\Models\DeliveryQuote;
@@ -389,8 +390,19 @@ class WhatsAppWebhookTest extends TestCase
 
     public function test_customer_occasion_context_completes_pending_catalog_request(): void
     {
+        Storage::fake('public');
         $this->fakeGraphApi();
         $category = Category::factory()->create(['name' => 'Bunga Papan']);
+        $occasionCategory = Category::factory()->create(['name' => 'Bunga Papan Duka Cita']);
+        foreach (['catalog-1.jpg', 'catalog-2.jpg'] as $index => $path) {
+            Storage::disk('public')->put('categories/'.$path, $this->makeJpeg());
+            CategoryCatalogImage::create([
+                'category_id' => $occasionCategory->id,
+                'image_path' => 'categories/'.$path,
+                'disk' => 'public',
+                'sort_order' => $index,
+            ]);
+        }
         $product = Product::factory()->for($category)->create([
             'code' => 'FG-BP-DUKA-001',
             'name' => 'Bunga Papan Duka Cita',
@@ -406,6 +418,12 @@ class WhatsAppWebhookTest extends TestCase
         $this->runJob($catalogEvent);
 
         $this->assertTrue(Conversation::firstOrFail()->context_data['pending_catalog_request']);
+        $conversation = Conversation::firstOrFail();
+        $conversation->forceFill([
+            'context_data' => array_merge($conversation->context_data ?? [], [
+                'preferred_category' => 'Bunga Papan',
+            ]),
+        ])->save();
         $occasionEvent = $this->createEvent('wamid.occasion-answer-1', 'message', [
             'phone' => '+6281234567890',
             'contact_name' => 'Pelanggan',
@@ -421,7 +439,11 @@ class WhatsAppWebhookTest extends TestCase
         $this->assertArrayNotHasKey('pending_catalog_request', $context);
         Http::assertSent(fn (ClientRequest $request): bool =>
             $request['type'] === 'image'
-            && str_contains((string) $request['image']['link'], 'showcase-public.jpg')
+            && str_contains((string) $request['image']['link'], 'catalog-1.jpg')
+        );
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['type'] === 'image'
+            && str_contains((string) $request['image']['link'], 'catalog-2.jpg')
         );
     }
 
