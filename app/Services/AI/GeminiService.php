@@ -221,7 +221,7 @@ class GeminiService implements AIServiceInterface
             'stock_inquiry' => ['stok', 'tersedia', 'ada', 'kosong', 'habis', 'ready'],
             'catalog_request' => ['katalog', 'lihat', 'tampilkan', 'show', 'foto', 'gambar'],
             'order_request' => ['pesan', 'order', 'beli', 'mau', 'ingin', 'pengen'],
-            'delivery_inquiry' => ['ongkir', 'ongkos kirim', 'biaya kirim', 'biaya pengiriman', 'kirim', 'antar', 'delivery', 'pengiriman', 'alamat', 'lokasi'],
+            'delivery_inquiry' => ['ongkir', 'ongkitr', 'ongkos kirim', 'biaya kirim', 'biaya pengiriman', 'kirim', 'antar', 'delivery', 'pengiriman', 'alamat', 'lokasi'],
             'complaint' => ['komplain', 'kecewa', 'masalah', 'error', 'salah', 'rusak'],
             'thank_you' => ['terima kasih', 'thanks', 'makasih', 'sukses'],
             'goodbye' => ['bye', 'dadah', 'sampai jumpa', 'selesai'],

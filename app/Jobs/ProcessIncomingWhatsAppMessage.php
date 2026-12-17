@@ -163,6 +163,25 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         }
 
         $body = (string) $customerMessage->content;
+        $greeting = $this->firstMessageGreeting($customerMessage, $conversation, $body);
+        if ($greeting !== null && $this->isGreetingOnly($body)) {
+            $timeOfDay = match ($greeting) {
+                'Selamat pagi' => 'pagi',
+                'Selamat siang' => 'siang',
+                'Selamat sore' => 'sore',
+                'Selamat malam' => 'malam',
+                default => null,
+            };
+            $greetingReply = $timeOfDay === null
+                ? 'Halo, selamat datang di Floragate. Ada yang dapat kami bantu hari ini?'
+                : "{$greeting}, selamat datang di Floragate. Ada yang bisa kami bantu {$timeOfDay} ini?";
+            $responseMessage = $this->createAiReply($event, $conversation, $greetingReply);
+            $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
+            $conversation->forceFill(['last_message_at' => now()])->save();
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
         $intent = $aiService->classifyIntent($body);
         $contextData = $conversation->context_data ?? [];
         $completingCatalogRequest = !empty($contextData['pending_catalog_request']);
@@ -187,7 +206,11 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                 $contextData,
                 $cloudApi
             );
-            $responseMessage = $this->createAiReply($event, $conversation, $dealReply);
+            $responseMessage = $this->createAiReply(
+                $event,
+                $conversation,
+                $this->withGreeting($greeting, $dealReply)
+            );
             $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
             $conversation->forceFill(['context_data' => $contextData])->save();
             $conversation->forceFill(['last_message_at' => now()])->save();
@@ -196,15 +219,13 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         }
 
         if (isset($intent['delivery_inquiry'])) {
-            $deliveryReply = $this->requestDeliveryQuotes(
+            $this->requestDeliveryQuotes(
                 $event,
                 $customer,
                 $conversation,
                 $body,
                 $cloudApi
             );
-            $responseMessage = $this->createAiReply($event, $conversation, $deliveryReply);
-            $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
             $conversation->forceFill(['last_message_at' => now()])->save();
             $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
             return;
@@ -220,7 +241,10 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             $responseMessage = $this->createAiReply(
                 $event,
                 $conversation,
-                'Agar saya bisa merekomendasikan rangkaian yang sesuai, bunga ini dibutuhkan untuk acara apa? Misalnya pernikahan, ulang tahun, duka cita, wisuda, atau grand opening.'
+                $this->withGreeting(
+                    $greeting,
+                    'Agar saya bisa merekomendasikan rangkaian yang sesuai, bunga ini dibutuhkan untuk acara apa? Misalnya pernikahan, ulang tahun, duka cita, wisuda, atau grand opening.'
+                )
             );
             $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
             $conversation->forceFill(['last_message_at' => now()])->save();
@@ -235,7 +259,10 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             $responseMessage = $this->createAiReply(
                 $event,
                 $conversation,
-                "Baik, untuk kebutuhan {$occasion} saya akan menampilkan pilihan rangkaian yang sesuai."
+                $this->withGreeting(
+                    $greeting,
+                    "Baik, untuk kebutuhan {$occasion} saya akan menampilkan pilihan rangkaian yang sesuai."
+                )
             );
             $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
 
@@ -264,12 +291,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             return;
         }
 
-        $responseMessage = $event->responseMessage;
-        if (!$responseMessage) {
-            $responseMessage = $aiService->processCustomerMessage($customerMessage, $conversation);
-            $event->forceFill(['response_message_id' => $responseMessage->id])->save();
-        }
-
+        $stockRequestResult = null;
         if (isset($intent['stock_inquiry']) && $conversation->ai_enabled) {
             $stockRequestResult = $this->sendStockRequests(
                 $event,
@@ -282,19 +304,22 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                 $phoneNumbers
             );
 
-            if ($stockRequestResult === 'missing_area') {
-                $responseMessage->forceFill([
-                    'content' => rtrim((string) $responseMessage->content)
-                        ."\n\nUntuk meminta konfirmasi stok kepada mitra, mohon sebutkan kota atau area pengiriman.",
-                ])->save();
-            } elseif ($stockRequestResult === 'no_partner') {
-                $responseMessage->forceFill([
-                    'content' => rtrim((string) $responseMessage->content)
-                        ."\n\nBelum ada mitra aktif yang dapat dihubungi untuk area tersebut. Tim admin perlu membantu konfirmasi ketersediaan.",
-                ])->save();
+            if (in_array($stockRequestResult, ['requested', 'missing_area', 'no_partner'], true)) {
+                $conversation->forceFill(['last_message_at' => now()])->save();
+                $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+                return;
             }
         }
 
+        $responseMessage = $event->responseMessage;
+        if (!$responseMessage) {
+            $responseMessage = $aiService->processCustomerMessage($customerMessage, $conversation);
+            $event->forceFill(['response_message_id' => $responseMessage->id])->save();
+        }
+
+        $responseMessage->forceFill([
+            'content' => $this->withGreeting($greeting, (string) $responseMessage->content),
+        ])->save();
         $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
 
         $shouldSendCatalog = isset($intent['catalog_request'])
@@ -347,6 +372,57 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         return null;
     }
 
+    private function firstMessageGreeting(
+        Message $customerMessage,
+        Conversation $conversation,
+        string $body
+    ): ?string {
+        $hasPreviousCustomerMessage = Message::query()
+            ->where('conversation_id', $conversation->id)
+            ->where('sender_type', 'customer')
+            ->where('id', '!=', $customerMessage->id)
+            ->exists();
+        if ($hasPreviousCustomerMessage) {
+            return null;
+        }
+
+        if (preg_match('/^\s*selamat\s+(pagi|siang|sore|malam)\b/iu', $body, $matches)) {
+            return 'Selamat '.mb_strtolower($matches[1]);
+        }
+
+        foreach (['pagi', 'siang', 'sore', 'malam'] as $timeOfDay) {
+            if (preg_match('/^\s*'.preg_quote($timeOfDay, '/').'\b/iu', $body)) {
+                return 'Selamat '.$timeOfDay;
+            }
+        }
+
+        if (preg_match('/^\s*(halo|hai|hi|hello)\b/iu', $body)) {
+            return 'Halo';
+        }
+
+        return null;
+    }
+
+    private function isGreetingOnly(string $body): bool
+    {
+        return preg_match(
+            '/^\s*(?:(?:selamat\s+)?(?:pagi|siang|sore|malam)|halo|hai|hi|hello)[\s!,.?]*$/iu',
+            $body
+        ) === 1;
+    }
+
+    private function withGreeting(?string $greeting, string $response): string
+    {
+        if (
+            $greeting === null
+            || str_starts_with(mb_strtolower(ltrim($response)), mb_strtolower($greeting))
+        ) {
+            return $response;
+        }
+
+        return "{$greeting}, terima kasih sudah menghubungi Floragate.\n\n{$response}";
+    }
+
     private function shouldAskOccasion(string $body, array $intent, array $contextData): bool
     {
         if (!empty($contextData['customer_occasion']) || $this->detectOccasion($body) !== null) {
@@ -369,10 +445,13 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         Conversation $conversation,
         string $body,
         WhatsAppCloudApiService $cloudApi
-    ): string {
+    ): void {
         $area = $this->findDeliveryArea($body);
         if (!$area) {
-            return 'Mohon sebutkan kota atau kecamatan tujuan pengiriman agar saya dapat meminta estimasi ongkos kirim.';
+            Log::info('WhatsApp delivery quote was not requested because no destination area was detected.', [
+                'event_id' => $event->id,
+            ]);
+            return;
         }
 
         $offers = PartnerProduct::query()
@@ -396,7 +475,11 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             ->values();
 
         if ($offers->isEmpty()) {
-            return "Saya belum menemukan mitra yang dapat dimintai estimasi pengiriman ke {$area}. Admin Floragate dapat membantu memeriksa area tersebut.";
+            Log::warning('WhatsApp delivery quote was not requested because no eligible partner serves the destination.', [
+                'event_id' => $event->id,
+                'service_area' => $area,
+            ]);
+            return;
         }
 
         foreach ($offers as $offer) {
@@ -427,7 +510,6 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             ])->save();
         }
 
-        return "Saya sedang meminta estimasi ongkos kirim ke {$area}. Setelah mendapat informasi dari mitra, saya akan meneruskannya kepada Anda dengan sopan. Pesanan dan total biaya belum dikonfirmasi.";
     }
 
     private function isExplicitDealConfirmation(string $body): bool
@@ -1269,6 +1351,9 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         $location = $entities['locations'][0] ?? null;
 
         if (!$location) {
+            Log::info('WhatsApp stock request was not sent because no destination area was detected.', [
+                'event_id' => $event->id,
+            ]);
             return 'missing_area';
         }
 
@@ -1325,6 +1410,14 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             ->exists();
 
         if ($offers->isEmpty()) {
+            if (!$hasSentRequest) {
+                Log::warning('WhatsApp stock request was not sent because no eligible partner serves the destination.', [
+                    'event_id' => $event->id,
+                    'product_id' => $product->id,
+                    'service_area' => $location,
+                ]);
+            }
+
             return $hasSentRequest ? 'requested' : 'no_partner';
         }
 
@@ -1418,7 +1511,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             ->where(function (Builder $query): void {
                 $query->whereNull('expires_at')->orWhere('expires_at', '>', now());
             })
-            ->with('conversation')
+            ->with(['conversation', 'customer', 'product'])
             ->get();
 
         $stockRequest = $referenceId !== null
@@ -1480,7 +1573,77 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             $event->forceFill(['stock_response_id' => $stockResponse->id])->save();
         }
 
+        if (!$stockRequest->customer) {
+            Log::warning('WhatsApp partner reply could not be relayed because the customer record is missing.', [
+                'stock_request_id' => $stockRequest->id,
+                'event_id' => $event->id,
+            ]);
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        $reply = $this->formatStockPartnerReply($stockRequest, $availability, $parsed);
+        $responseMessage = $event->response_message_id
+            ? Message::find($event->response_message_id)
+            : null;
+        if (!$responseMessage) {
+            $responseMessage = Message::create([
+                'conversation_id' => $stockRequest->conversation_id,
+                'sender_type' => 'ai',
+                'content' => $reply,
+                'message_type' => 'text',
+                'delivery_status' => 'failed',
+                'metadata' => [
+                    'stock_request_id' => $stockRequest->id,
+                    'stock_response_id' => $event->stock_response_id,
+                ],
+            ]);
+            $event->forceFill(['response_message_id' => $responseMessage->id])->save();
+        }
+
+        $this->sendTextReply($event, $responseMessage, $stockRequest->customer->whatsapp_number, $cloudApi);
+        $stockRequest->conversation?->forceFill(['last_message_at' => now()])->save();
         $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+    }
+
+    private function formatStockPartnerReply(
+        StockRequest $stockRequest,
+        ?string $availability,
+        array $parsed
+    ): string {
+        $productName = $stockRequest->product?->name ?? 'produk yang ditanyakan';
+        $productCode = $stockRequest->product?->code;
+        $product = $productCode ? "{$productName} ({$productCode})" : $productName;
+
+        $status = match ($availability) {
+            Availability::Available->value => 'tersedia',
+            Availability::NotAvailable->value => 'tidak tersedia saat ini',
+            Availability::PreOrder->value => 'dapat dipesan melalui sistem pre-order',
+            default => null,
+        };
+
+        if ($status === null) {
+            return "Terima kasih sudah menunggu. Mitra telah memberikan tanggapan mengenai {$product}, tetapi informasinya belum cukup untuk memastikan ketersediaan. Kami akan meminta klarifikasi agar dapat menyampaikan informasi yang akurat.";
+        }
+
+        $reply = "Terima kasih sudah menunggu. Mitra mengonfirmasi bahwa {$product} {$status}.";
+        if (isset($parsed['price']) && is_numeric($parsed['price']) && (float) $parsed['price'] > 0) {
+            $reply .= ' Harga yang diinformasikan: Rp '.number_format((float) $parsed['price'], 0, ',', '.').'.';
+        }
+
+        if (
+            isset($parsed['production_hours'])
+            && is_numeric($parsed['production_hours'])
+            && (int) $parsed['production_hours'] > 0
+        ) {
+            $hours = (int) $parsed['production_hours'];
+            $estimate = $hours % 24 === 0
+                ? (int) ($hours / 24).' hari'
+                : ($hours < 24 ? "{$hours} jam" : (int) floor($hours / 24).' hari '.($hours % 24).' jam');
+            $reply .= " Estimasi pengerjaan: {$estimate}.";
+        }
+
+        return $reply.' Silakan beri tahu jika Anda ingin kami membantu melanjutkan pesanan.';
     }
 
     private function processDeliveryQuoteReply(

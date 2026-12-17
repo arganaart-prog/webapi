@@ -148,6 +148,27 @@ class WhatsAppWebhookTest extends TestCase
         );
     }
 
+    public function test_first_customer_greeting_is_reflected_in_the_reply(): void
+    {
+        $this->fakeGraphApi();
+        $event = $this->createEvent('wamid.customer-good-evening', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Selamat malam',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.customer-good-evening', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $reply = Message::where('sender_type', 'ai')->firstOrFail();
+        $this->assertStringStartsWith('Selamat malam', $reply->content);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567890'
+            && str_contains((string) $request['text']['body'], 'Selamat malam')
+        );
+    }
+
     public function test_stock_inquiry_creates_requests_only_for_consenting_active_offers_and_parses_reply(): void
     {
         $this->fakeGraphApi();
@@ -173,6 +194,14 @@ class WhatsAppWebhookTest extends TestCase
         $this->assertSame($partner->id, $stockRequest->partner_id);
         $this->assertSame('sent_to_partner', $stockRequest->status->value);
         $this->assertDatabaseCount('stock_requests', 1);
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+        );
+        $this->assertDatabaseMissing('messages', [
+            'conversation_id' => $stockRequest->conversation_id,
+            'sender_type' => 'ai',
+        ]);
 
         $partnerEvent = $this->createEvent('wamid.partner-1', 'message', [
             'phone' => $partner->whatsapp_number,
@@ -190,9 +219,39 @@ class WhatsAppWebhookTest extends TestCase
             'whatsapp_message_id' => 'wamid.partner-1',
             'sender_type' => 'partner',
         ]);
+        $customerReply = Message::where('conversation_id', $stockRequest->conversation_id)
+            ->where('sender_type', 'ai')
+            ->firstOrFail();
+        $this->assertSame('sent', $customerReply->delivery_status->value);
+        $this->assertStringContainsString('Bunga Papan Wedding', $customerReply->content);
+        $this->assertStringContainsString('tidak tersedia', $customerReply->content);
         Http::assertSent(fn (ClientRequest $request): bool =>
             $request['to'] === '6281234567891'
             && str_contains((string) $request['text']['body'], 'FGSR-'.$stockRequest->id)
+        );
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567890'
+            && str_contains((string) $request['text']['body'], 'Bunga Papan Wedding')
+            && str_contains((string) $request['text']['body'], 'tidak tersedia')
+        );
+    }
+
+    public function test_stock_inquiry_without_area_does_not_send_a_temporary_customer_reply(): void
+    {
+        $this->fakeGraphApi();
+        $event = $this->createEvent('wamid.stock-no-area', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Apakah stok FG-BP-001 tersedia?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.stock-no-area', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $this->assertNull($event->fresh()->response_message_id);
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
         );
     }
 
@@ -513,7 +572,7 @@ class WhatsAppWebhookTest extends TestCase
         $customerEvent = $this->createEvent('wamid.delivery-request-1', 'message', [
             'phone' => '+6281234567890',
             'contact_name' => 'Pelanggan',
-            'body' => 'Berapa ongkir ke Bandung?',
+            'body' => 'Berapa ongkitr ke Bandung?',
             'message_type' => 'text',
             'message' => ['id' => 'wamid.delivery-request-1', 'type' => 'text'],
         ]);
@@ -523,6 +582,12 @@ class WhatsAppWebhookTest extends TestCase
         $quote = DeliveryQuote::firstOrFail();
         $this->assertSame('requested', $quote->status);
         $this->assertSame('Bandung', $quote->service_area);
+        $this->assertNull($customerEvent->fresh()->response_message_id);
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567890'
+            && $request['type'] === 'text'
+            && str_contains((string) $request['text']['body'], 'sedang meminta estimasi ongkos kirim')
+        );
         Http::assertSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
             && $request['to'] === '6281234567891'
@@ -558,6 +623,31 @@ class WhatsAppWebhookTest extends TestCase
         $reply = Message::where('content', 'like', '%Rp 25.000%')->firstOrFail();
         $this->assertStringContainsString('Rp 25.000', $reply->content);
         $this->assertStringNotContainsString('Florist Rahasia', $reply->content);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567890'
+            && $request['type'] === 'text'
+            && str_contains((string) $request['text']['body'], 'Rp 25.000')
+        );
+    }
+
+    public function test_delivery_inquiry_without_destination_does_not_send_a_temporary_reply(): void
+    {
+        $this->fakeGraphApi();
+        $event = $this->createEvent('wamid.delivery-no-area', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Berapa ongkitr?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-no-area', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $this->assertNull($event->fresh()->response_message_id);
+        $this->assertDatabaseCount('delivery_quotes', 0);
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+        );
     }
 
     private function runJob(WhatsAppWebhookEvent $event): void
