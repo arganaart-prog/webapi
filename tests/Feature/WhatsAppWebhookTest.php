@@ -19,11 +19,13 @@ use App\Models\WhatsAppWebhookEvent;
 use App\Services\AI\AIServiceInterface;
 use App\Services\AI\GeminiVisionComparisonService;
 use App\Services\Catalog\ProductSearchService;
+use App\Services\Location\OpenStreetMapLocationService;
 use App\Services\WhatsApp\WhatsAppCloudApiService;
 use App\Services\WhatsApp\WhatsAppPhoneNumber;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
@@ -37,6 +39,7 @@ class WhatsAppWebhookTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Cache::flush();
 
         config([
             'services.whatsapp.verify_token' => 'verify-test-token',
@@ -47,6 +50,7 @@ class WhatsAppWebhookTest extends TestCase
             'services.whatsapp.review_number' => '+628158842097',
             'services.gemini.api_key' => 'gemini-api-key-test',
             'services.gemini.model' => 'gemini-2.5-flash',
+            'services.openstreetmap.nominatim_url' => 'https://nominatim.test/search',
         ]);
     }
 
@@ -666,7 +670,7 @@ class WhatsAppWebhookTest extends TestCase
         );
     }
 
-    public function test_delivery_inquiry_without_destination_does_not_send_a_temporary_reply(): void
+    public function test_delivery_inquiry_without_destination_asks_customer_for_the_city(): void
     {
         $this->fakeGraphApi();
         $event = $this->createEvent('wamid.delivery-no-area', 'message', [
@@ -679,10 +683,282 @@ class WhatsAppWebhookTest extends TestCase
 
         $this->runJob($event);
 
-        $this->assertNull($event->fresh()->response_message_id);
+        $clarification = $event->fresh()->responseMessage;
+        $this->assertStringContainsString('kota atau kecamatan mana', (string) $clarification?->content);
         $this->assertDatabaseCount('delivery_quotes', 0);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+            && $request['type'] === 'text'
+        );
+    }
+
+    public function test_openstreetmap_landmark_resolves_to_service_area_without_preconfirmation(): void
+    {
+        $this->fakeGraphApi([[
+            'name' => 'Universitas Brawijaya',
+            'display_name' => 'Universitas Brawijaya, Lowokwaru, Kota Malang, Jawa Timur, Indonesia',
+            'lat' => '-7.9525',
+            'lon' => '112.6145',
+            'address' => ['city' => 'Malang', 'state' => 'Jawa Timur'],
+        ]]);
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-UB-001',
+            'name' => 'Bunga Papan',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+        $partner->forceFill(['service_areas' => ['Malang']])->save();
+        PartnerProduct::firstOrFail()->forceFill(['service_areas' => ['Malang']])->save();
+        $event = $this->createEvent('wamid.delivery-universitas-brawijaya', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Tolong cek ongkir ke Universitas Brawijaya.',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-universitas-brawijaya', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $quote = DeliveryQuote::where('whatsapp_webhook_event_id', $event->id)->firstOrFail();
+        $this->assertSame('Malang', $quote->service_area);
+        $this->assertNull($event->fresh()->response_message_id);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567891'
+            && str_contains((string) $request['text']['body'], 'FGDQ-'.$quote->id)
+        );
         Http::assertNotSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+        );
+    }
+
+    public function test_its_is_resolved_to_surabaya_and_quote_reply_confirms_the_place(): void
+    {
+        $this->fakeGraphApi([[
+            'name' => 'Institut Teknologi Sepuluh Nopember',
+            'display_name' => 'Institut Teknologi Sepuluh Nopember, Sukolilo, Kota Surabaya, Jawa Timur, Indonesia',
+            'lat' => '-7.2822',
+            'lon' => '112.7955',
+            'address' => ['city' => 'Surabaya', 'state' => 'Jawa Timur'],
+        ]]);
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-ITS-001',
+            'name' => 'Bunga Papan',
+        ]);
+        $surabayaPartner = $this->createPublishedPartnerOffer($product, '+6281234567891', true, 'Mitra Surabaya');
+        $surabayaPartner->forceFill(['service_areas' => ['Surabaya']])->save();
+        $surabayaOffer = PartnerProduct::where('partner_id', $surabayaPartner->id)->firstOrFail();
+        $surabayaOffer->forceFill(['service_areas' => ['Surabaya']])->save();
+        $malangPartner = $this->createPublishedPartnerOffer($product, '+6281234567892', true, 'Mitra Malang');
+        $malangPartner->forceFill(['service_areas' => ['Malang']])->save();
+        PartnerProduct::where('partner_id', $malangPartner->id)->firstOrFail()
+            ->forceFill(['service_areas' => ['Malang']])->save();
+
+        $customerEvent = $this->createEvent('wamid.delivery-its', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Berapa ongkir ITS?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-its', 'type' => 'text'],
+        ]);
+        $this->runJob($customerEvent);
+
+        $quote = DeliveryQuote::where('whatsapp_webhook_event_id', $customerEvent->id)->firstOrFail();
+        $this->assertSame('Surabaya', $quote->service_area);
+        $this->assertSame('Institut Teknologi Sepuluh Nopember (ITS)', $quote->destination_name);
+        $this->assertNotNull($quote->location_source_url);
+        Http::assertSent(function (ClientRequest $request): bool {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+
+            return str_contains($request->url(), 'nominatim.test/search')
+                && ($query['q'] ?? null) === 'Institut Teknologi Sepuluh Nopember, Indonesia';
+        });
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567891'
+            && str_contains((string) $request['text']['body'], 'FGDQ-'.$quote->id)
+        );
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567892'
+        );
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+        );
+
+        $partnerEvent = $this->createEvent('wamid.delivery-its-response', 'message', [
+            'phone' => '+6281234567891',
+            'contact_name' => 'Mitra Surabaya',
+            'body' => 'FGDQ-'.$quote->id.' ONGKIR: 25000',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-its-response', 'type' => 'text'],
+        ]);
+        $this->runJob($partnerEvent);
+
+        $estimate = $partnerEvent->fresh()->responseMessage;
+        $this->assertStringContainsString('Institut Teknologi Sepuluh Nopember (ITS)', (string) $estimate?->content);
+        $this->assertStringContainsString('Surabaya', (string) $estimate?->content);
+        $this->assertStringContainsString('Rp 25.000', (string) $estimate?->content);
+        $this->assertStringContainsString('Apakah lokasi tersebut yang Anda maksud?', (string) $estimate?->content);
+        $this->assertStringContainsString('OpenStreetMap contributors', (string) $estimate?->content);
+
+        $confirmationEvent = $this->createEvent('wamid.delivery-its-confirmed', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Ya, benar',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-its-confirmed', 'type' => 'text'],
+        ]);
+        $this->runJob($confirmationEvent);
+
+        $confirmation = $confirmationEvent->fresh()->responseMessage;
+        $this->assertStringContainsString('Baik, estimasi ongkos kirim', (string) $confirmation?->content);
+        $this->assertStringContainsString('Rp 25.000', (string) $confirmation?->content);
+        $this->assertArrayNotHasKey(
+            'pending_delivery_quote_confirmation',
+            $quote->conversation->fresh()->context_data ?? []
+        );
+    }
+
+    public function test_unserved_resolved_city_is_escalated_to_the_configured_review_number(): void
+    {
+        $this->fakeGraphApi([[
+            'name' => 'Pasuruan',
+            'display_name' => 'Pasuruan, Jawa Timur, Indonesia',
+            'lat' => '-7.6453',
+            'lon' => '112.9075',
+            'address' => ['city' => 'Pasuruan', 'state' => 'Jawa Timur'],
+        ]]);
+        $event = $this->createEvent('wamid.delivery-unserved-pasuruan', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Bisa kirim ke Pasuruan? Berapa ongkirnya?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-unserved-pasuruan', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $this->assertDatabaseCount('delivery_quotes', 0);
+        $this->assertNotNull($event->fresh()->delivery_escalation_sent_at);
+        $this->assertNotNull($event->fresh()->delivery_escalation_message_id);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '628158842097'
+            && str_contains((string) $request['text']['body'], 'Pasuruan')
+            && str_contains((string) $request['text']['body'], '+6281234567890')
+        );
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+        );
+    }
+
+    public function test_ambiguous_osm_place_does_not_route_a_quote_to_the_wrong_city(): void
+    {
+        $this->fakeGraphApi([
+            [
+                'name' => 'Cak Uut',
+                'display_name' => 'Cak Uut, Malang, Jawa Timur, Indonesia',
+                'lat' => '-7.95',
+                'lon' => '112.63',
+                'address' => ['city' => 'Malang', 'state' => 'Jawa Timur'],
+            ],
+            [
+                'name' => 'Cak Uut',
+                'display_name' => 'Cak Uut, Surabaya, Jawa Timur, Indonesia',
+                'lat' => '-7.25',
+                'lon' => '112.75',
+                'address' => ['city' => 'Surabaya', 'state' => 'Jawa Timur'],
+            ],
+        ]);
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-AMBIGUOUS-001',
+            'name' => 'Bunga Papan',
+        ]);
+        foreach ([
+            ['+6281234567891', 'Malang'],
+            ['+6281234567892', 'Surabaya'],
+        ] as [$phone, $area]) {
+            $partner = $this->createPublishedPartnerOffer($product, $phone, true);
+            $partner->forceFill(['service_areas' => [$area]])->save();
+            PartnerProduct::where('partner_id', $partner->id)->firstOrFail()
+                ->forceFill(['service_areas' => [$area]])->save();
+        }
+
+        $event = $this->createEvent('wamid.delivery-ambiguous-place', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Berapa ongkir ke Cak Uut?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-ambiguous-place', 'type' => 'text'],
+        ]);
+        $this->runJob($event);
+
+        $this->assertDatabaseCount('delivery_quotes', 0);
+        $clarification = $event->fresh()->responseMessage;
+        $this->assertStringContainsString('kota atau kecamatan mana', (string) $clarification?->content);
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && in_array($request['to'], ['6281234567891', '6281234567892'], true)
+        );
+    }
+
+    public function test_landmark_without_city_is_confirmed_before_requesting_partner_quote(): void
+    {
+        $this->fakeGraphApi();
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-LOCATION-001',
+            'name' => 'Bunga Papan',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+        $partner->forceFill(['service_areas' => ['Malang']])->save();
+        PartnerProduct::firstOrFail()->forceFill(['service_areas' => ['Malang']])->save();
+
+        $previousRequest = $this->createEvent('wamid.delivery-malang-context', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Berapa ongkir ke Politeknik Negeri Malang?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-malang-context', 'type' => 'text'],
+        ]);
+        $this->runJob($previousRequest);
+
+        $landmarkEvent = $this->createEvent('wamid.delivery-landmark', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Untuk ongkir ke daerah Sego Sambel Cak Uut apakah ada biaya tambahan?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-landmark', 'type' => 'text'],
+        ]);
+        $this->runJob($landmarkEvent);
+
+        $clarification = $landmarkEvent->fresh()->responseMessage;
+        $this->assertStringContainsString('Sego Sambel Cak Uut', (string) $clarification?->content);
+        $this->assertStringContainsString('Malang', (string) $clarification?->content);
+        $this->assertDatabaseMissing('delivery_quotes', [
+            'whatsapp_webhook_event_id' => $landmarkEvent->id,
+        ]);
+
+        $confirmationEvent = $this->createEvent('wamid.delivery-location-confirmed', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Ya, benar',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.delivery-location-confirmed', 'type' => 'text'],
+        ]);
+        $this->runJob($confirmationEvent);
+
+        $confirmedQuote = DeliveryQuote::where('whatsapp_webhook_event_id', $confirmationEvent->id)
+            ->firstOrFail();
+        $this->assertSame('Malang', $confirmedQuote->service_area);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567891'
+            && str_contains((string) $request['text']['body'], 'FGDQ-'.$confirmedQuote->id)
+            && str_contains((string) $request['text']['body'], 'Sego Sambel Cak Uut')
         );
     }
 
@@ -693,7 +969,8 @@ class WhatsAppWebhookTest extends TestCase
             app(ProductSearchService::class),
             app(WhatsAppCloudApiService::class),
             app(WhatsAppPhoneNumber::class),
-            app(GeminiVisionComparisonService::class)
+            app(GeminiVisionComparisonService::class),
+            app(OpenStreetMapLocationService::class)
         );
     }
 
@@ -752,10 +1029,14 @@ class WhatsAppWebhookTest extends TestCase
         return $partner;
     }
 
-    private function fakeGraphApi(): void
+    private function fakeGraphApi(array $openStreetMapResults = []): void
     {
         $counter = 0;
-        Http::fake(function (ClientRequest $request) use (&$counter) {
+        Http::fake(function (ClientRequest $request) use (&$counter, $openStreetMapResults) {
+            if (str_contains($request->url(), 'nominatim.test/search')) {
+                return Http::response($openStreetMapResults);
+            }
+
             if (str_ends_with($request->url(), '/phone-number-id-test/media')) {
                 return Http::response(['id' => 'uploaded-deal-media']);
             }

@@ -51,4 +51,11 @@ return [
         'model' => env('GEMINI_VISION_MODEL', env('GEMINI_MODEL', 'gemini-2.5-flash')),
     ],
 
+    'openstreetmap' => [
+        'nominatim_url' => env(
+            'OPENSTREETMAP_NOMINATIM_URL',
+            'https://nominatim.openstreetmap.org/search'
+        ),
+    ],
+
 ];

@@ -22,6 +22,8 @@ class WhatsAppWebhookEvent extends Model
         'matched_partner_product_id',
         'review_message_id',
         'visual_review_sent_at',
+        'delivery_escalation_message_id',
+        'delivery_escalation_sent_at',
         'processed_at',
         'failure_reason',
     ];
@@ -31,6 +33,7 @@ class WhatsAppWebhookEvent extends Model
         'processed_at' => 'datetime',
         'visual_match_data' => 'array',
         'visual_review_sent_at' => 'datetime',
+        'delivery_escalation_sent_at' => 'datetime',
     ];
 
     public function responseMessage(): BelongsTo
