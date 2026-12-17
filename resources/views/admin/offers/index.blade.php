@@ -9,7 +9,7 @@
             <h1 class="h3 mb-1">Penawaran mitra</h1>
             @include('components.admin-info', ['text' => 'Penawaran adalah desain spesifik milik mitra untuk satu produk utama.'])
         </div>
-        <p class="text-secondary mb-0">Setiap desain merupakan penawaran terpisah, termasuk untuk mitra dan produk yang sama.</p>
+        <p class="text-secondary mb-0">Setiap penawaran terpisah dapat menggunakan harga dan jumlah bunga/ukuran yang berbeda.</p>
     </div>
     <div class="d-flex align-items-center gap-2">
         <a class="btn btn-success" href="{{ route('admin.offers.create') }}">Tambah penawaran</a>
@@ -78,21 +78,15 @@
             <tbody>
             @forelse ($offers as $offer)
                 <tr>
-                    <td><div class="fw-semibold">{{ $offer->design_name }}</div><small class="text-secondary">{{ $offer->code }}</small></td>
+                    <td><div class="fw-semibold">Penawaran {{ $offer->code }}</div><small class="text-secondary">Harga berdasarkan ukuran dan jumlah bunga</small></td>
                     <td>{{ $offer->product?->name }}<br><small class="text-secondary">{{ $offer->product?->category?->name }}</small></td>
                     <td>{{ $offer->partner?->business_name }}</td>
                     <td>{{ $offer->partner_price !== null ? 'Rp '.number_format((float) $offer->partner_price, 0, ',', '.') : '—' }}</td>
                     <td>{{ $offer->floragate_price !== null ? 'Rp '.number_format((float) $offer->floragate_price, 0, ',', '.') : '—' }}</td>
                     <td>{{ implode(', ', $offer->service_areas ?? []) ?: ($offer->service_area_unavailable ? 'Belum tersedia' : '—') }}</td>
-                    <td><span class="badge text-bg-{{ $offer->status === 'active' ? 'success' : ($offer->status === 'archived' ? 'secondary' : 'warning') }}">{{ ucfirst($offer->status) }}</span></td>
+                    <td><span class="badge text-bg-{{ $offer->status === 'active' ? 'success' : ($offer->status === 'inactive' ? 'secondary' : 'warning') }}">{{ ucfirst($offer->status) }}</span></td>
                     <td class="text-end text-nowrap">
                         <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.offers.edit', $offer) }}">Edit</a>
-                        @if ($offer->status !== 'archived')
-                            <form class="d-inline" method="POST" action="{{ route('admin.offers.archive', $offer) }}" onsubmit="return confirm('Arsipkan penawaran ini? Riwayat pesanan tetap disimpan.')">
-                                @csrf
-                                <button class="btn btn-sm btn-outline-danger" type="submit">Arsipkan</button>
-                            </form>
-                        @endif
                         <form class="d-inline" method="POST" action="{{ route('admin.offers.destroy', $offer) }}" onsubmit="return confirm('Hapus penawaran ini secara permanen? Tindakan ini tidak dapat dibatalkan.')">
                             @csrf
                             @method('DELETE')

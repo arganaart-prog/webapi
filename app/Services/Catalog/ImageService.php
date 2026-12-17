@@ -83,6 +83,49 @@ class ImageService
         return $uploadedImages;
     }
 
+    public function uploadCategoryCatalog(\App\Models\Category $category, UploadedFile $file): array
+    {
+        $this->validateImage($file);
+        $contents = $this->compressImage($file);
+        $directory = 'categories/'.$category->id.'/catalog';
+        $path = $directory.'/'.Str::uuid().'.jpg';
+
+        if (!Storage::disk('public')->put($path, $contents)) {
+            throw new RuntimeException('Unable to store the category catalog image.');
+        }
+
+        if ($category->catalog_image_disk === 'public'
+            && $category->catalog_image_path
+            && Storage::disk('public')->exists($category->catalog_image_path)) {
+            Storage::disk('public')->delete($category->catalog_image_path);
+        }
+
+        $category->forceFill([
+            'catalog_image_path' => $path,
+            'catalog_image_disk' => 'public',
+        ])->save();
+
+        return [
+            'path' => $path,
+            'disk' => 'public',
+            'url' => Storage::disk('public')->url($path),
+        ];
+    }
+
+    public function deleteCategoryCatalog(\App\Models\Category $category): void
+    {
+        if ($category->catalog_image_disk === 'public'
+            && $category->catalog_image_path
+            && Storage::disk('public')->exists($category->catalog_image_path)) {
+            Storage::disk('public')->delete($category->catalog_image_path);
+        }
+
+        $category->forceFill([
+            'catalog_image_path' => null,
+            'catalog_image_disk' => null,
+        ])->save();
+    }
+
     public function deleteProductImage(ProductImage $productImage): bool
     {
         DB::transaction(function () use ($productImage): void {

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Category;
+use App\Services\Catalog\ImageService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -42,10 +43,13 @@ class CategoryManagementController extends Controller
         ]);
     }
 
-    public function store(Request $request): RedirectResponse
+    public function store(Request $request, ImageService $images): RedirectResponse
     {
         $data = $this->validatedData($request);
         $category = Category::create($this->attributes($data));
+        if ($request->hasFile('catalog_image')) {
+            $images->uploadCategoryCatalog($category, $request->file('catalog_image'));
+        }
 
         return redirect()
             ->route('admin.categories.edit', $category)
@@ -62,9 +66,14 @@ class CategoryManagementController extends Controller
         ]);
     }
 
-    public function update(Request $request, Category $category): RedirectResponse
+    public function update(Request $request, Category $category, ImageService $images): RedirectResponse
     {
         $category->update($this->attributes($this->validatedData($request, $category)));
+        if ($request->boolean('delete_catalog_image') && !$request->hasFile('catalog_image')) {
+            $images->deleteCategoryCatalog($category);
+        } elseif ($request->hasFile('catalog_image')) {
+            $images->uploadCategoryCatalog($category, $request->file('catalog_image'));
+        }
 
         return redirect()
             ->route('admin.categories.edit', $category)
@@ -106,6 +115,8 @@ class CategoryManagementController extends Controller
             'description' => ['nullable', 'string', 'max:5000'],
             'sort_order' => ['nullable', 'integer', 'min:0', 'max:1000000'],
             'is_active' => ['sometimes', 'boolean'],
+            'catalog_image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:10240'],
+            'delete_catalog_image' => ['sometimes', 'boolean'],
         ]);
 
         $data['slug'] = Str::slug(($data['slug'] ?? '') ?: $data['name']);

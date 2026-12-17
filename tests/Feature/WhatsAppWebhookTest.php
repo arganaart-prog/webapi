@@ -96,7 +96,7 @@ class WhatsAppWebhookTest extends TestCase
         $this->assertDatabaseCount('whatsapp_webhook_events', 0);
     }
 
-    public function test_admin_echo_is_saved_and_pauses_bot_for_thirty_minutes(): void
+    public function test_admin_echo_is_saved_and_pauses_bot_for_two_minutes(): void
     {
         $event = $this->createEvent('wamid.echo-1', 'smb_message_echoes', [
             'phone' => '+6281234567890',
@@ -109,7 +109,7 @@ class WhatsAppWebhookTest extends TestCase
         $this->runJob($event);
 
         $customer = Customer::where('whatsapp_number', '+6281234567890')->firstOrFail();
-        $this->assertEqualsWithDelta(now()->addMinutes(30)->timestamp, $customer->bot_paused_until->timestamp, 2);
+        $this->assertEqualsWithDelta(now()->addMinutes(2)->timestamp, $customer->bot_paused_until->timestamp, 2);
         $this->assertDatabaseHas('messages', [
             'whatsapp_message_id' => 'wamid.echo-1',
             'sender_type' => 'admin',
@@ -225,7 +225,7 @@ class WhatsAppWebhookTest extends TestCase
         $this->assertStringNotContainsString('reference-private.jpg', $imageMessage->media_url);
     }
 
-    public function test_customer_image_with_match_at_threshold_sends_only_the_public_showcase(): void
+    public function test_customer_image_at_threshold_is_kept_internal_and_not_sent_as_match_details(): void
     {
         Storage::fake('public');
         Storage::fake('local');
@@ -251,19 +251,16 @@ class WhatsAppWebhookTest extends TestCase
 
         $this->assertSame('processed', $event->fresh()->status);
         $this->assertSame(75, $event->fresh()->visual_match_data['score']);
-        $this->assertNull($event->fresh()->visual_review_sent_at);
+        $this->assertNotNull($event->fresh()->visual_review_sent_at);
         $customerReply = Message::findOrFail($event->fresh()->response_message_id);
-        $this->assertStringContainsString('Rp 450.000', $customerReply->content);
-        $this->assertStringNotContainsString('300000', $customerReply->content);
-        Http::assertSent(fn (ClientRequest $request): bool =>
+        $this->assertStringNotContainsString('Rp 450.000', $customerReply->content);
+        $this->assertStringNotContainsString('kemiripan visual', $customerReply->content);
+        $this->assertStringContainsString('Gambar Anda sudah kami terima', $customerReply->content);
+        $this->assertStringNotContainsString('showcase-public.jpg', $customerReply->content);
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
             && $request['to'] === '6281234567890'
             && $request['type'] === 'image'
-            && str_contains((string) $request['image']['link'], 'showcase-public.jpg')
-            && !str_contains((string) $request['image']['link'], 'reference-private.jpg')
-        );
-        Http::assertNotSent(fn (ClientRequest $request): bool =>
-            str_contains($request->url(), '/phone-number-id-test/media')
         );
         Http::assertSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), 'generativelanguage.googleapis.com')
@@ -428,6 +425,53 @@ class WhatsAppWebhookTest extends TestCase
         );
     }
 
+    public function test_explicit_deal_sends_private_partner_reference_only_to_consenting_partner(): void
+    {
+        Storage::fake('public');
+        Storage::fake('local');
+        Storage::disk('local')->put('offers/reference-private.jpg', $this->makeJpeg());
+        $this->fakeGraphApi();
+
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-DEAL',
+            'name' => 'Bunga Papan Wedding',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+
+        $selectionEvent = $this->createEvent('wamid.deal-selection', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Saya tertarik dengan FG-BP-DEAL',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.deal-selection', 'type' => 'text'],
+        ]);
+        $this->runJob($selectionEvent);
+
+        $dealEvent = $this->createEvent('wamid.deal-confirmation', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Deal, saya pesan desain ini',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.deal-confirmation', 'type' => 'text'],
+        ]);
+        $this->runJob($dealEvent);
+
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/media')
+        );
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567891'
+            && $request['type'] === 'image'
+            && str_contains((string) $request['image']['caption'], 'Nomor pelanggan')
+        );
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567890'
+            && $request['type'] === 'image'
+        );
+    }
+
     public function test_delivery_quote_is_requested_and_partner_reply_is_relayed_without_partner_identity(): void
     {
         $this->fakeGraphApi();
@@ -475,7 +519,7 @@ class WhatsAppWebhookTest extends TestCase
         $this->assertSame('needs_clarification', $quote->fresh()->status);
         $this->assertDatabaseMissing('messages', [
             'conversation_id' => $quote->conversation_id,
-            'content' => 'Estimasi ongkos kirim untuk Bunga Papan Wedding (FG-BP-SHIP-001) ke Bandung adalah Rp 25. Ini merupakan estimasi yang kami terima dan belum menjadi konfirmasi pesanan; admin Floragate akan mengonfirmasi total biaya sebelum pesanan dilanjutkan.',
+            'content' => 'Estimasi ongkos kirim ke Bandung adalah Rp 25 berdasarkan informasi mitra.',
         ]);
 
         $validPartnerEvent = $this->createEvent('wamid.delivery-response-2', 'message', [
@@ -563,7 +607,11 @@ class WhatsAppWebhookTest extends TestCase
     private function fakeGraphApi(): void
     {
         $counter = 0;
-        Http::fake(function () use (&$counter) {
+        Http::fake(function (ClientRequest $request) use (&$counter) {
+            if (str_ends_with($request->url(), '/phone-number-id-test/media')) {
+                return Http::response(['id' => 'uploaded-deal-media']);
+            }
+
             $counter++;
 
             return Http::response([

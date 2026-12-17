@@ -19,6 +19,8 @@ class Category extends Model
         'name',
         'slug',
         'description',
+        'catalog_image_path',
+        'catalog_image_disk',
         'is_active',
         'sort_order',
     ];

@@ -55,16 +55,10 @@
                     <td><div class="fw-semibold">{{ $product->name }}</div><small class="text-secondary">{{ $product->code }}</small></td>
                     <td>{{ $product->category?->name ?? '—' }}</td>
                     <td>{{ $product->partner_products_count }}</td>
-                    <td><span class="badge text-bg-{{ $product->status === 'active' ? 'success' : ($product->status === 'archived' ? 'secondary' : 'warning') }}">{{ ucfirst($product->status) }}</span></td>
+                    <td><span class="badge text-bg-{{ $product->status === 'active' ? 'success' : ($product->status === 'inactive' ? 'secondary' : 'warning') }}">{{ ucfirst($product->status) }}</span></td>
                     <td class="text-end text-nowrap">
                         <a class="btn btn-sm btn-outline-secondary" href="{{ route('admin.products.show', $product) }}">Detail</a>
                         <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.products.edit', $product) }}">Edit</a>
-                        @if ($product->status !== 'archived')
-                            <form class="d-inline" method="POST" action="{{ route('admin.products.archive', $product) }}" onsubmit="return confirm('Arsipkan produk ini? Riwayatnya tetap disimpan.')">
-                                @csrf
-                                <button class="btn btn-sm btn-outline-danger" type="submit">Arsipkan</button>
-                            </form>
-                        @endif
                         <form class="d-inline" method="POST" action="{{ route('admin.products.destroy', $product) }}" onsubmit="return confirm('Hapus produk ini secara permanen? Tindakan ini tidak dapat dibatalkan.')">
                             @csrf
                             @method('DELETE')

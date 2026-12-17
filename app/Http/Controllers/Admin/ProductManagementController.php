@@ -38,7 +38,7 @@ class ProductManagementController extends Controller
         return view('admin.products.index', [
             'products' => $products,
             'categories' => Category::orderBy('name')->get(),
-            'statuses' => ['draft', 'active', 'archived', 'inactive', 'discontinued'],
+            'statuses' => ['draft', 'active', 'inactive'],
         ]);
     }
 
@@ -126,15 +126,6 @@ class ProductManagementController extends Controller
             ->with('success', 'Produk utama berhasil diperbarui.');
     }
 
-    public function archive(Product $product): RedirectResponse
-    {
-        $product->update(['status' => 'archived']);
-
-        return redirect()
-            ->route('admin.products.index')
-            ->with('success', 'Produk diarsipkan. Riwayat dan relasi tetap dipertahankan.');
-    }
-
     public function destroy(Product $product, ImageService $images): RedirectResponse
     {
         if ($product->partnerProducts()->exists()
@@ -173,10 +164,7 @@ class ProductManagementController extends Controller
                 : null,
         ]);
 
-        $statuses = ['draft', 'active', 'archived'];
-        if ($product && in_array($product->status, ['inactive', 'discontinued'], true)) {
-            $statuses[] = $product->status;
-        }
+        $statuses = ['draft', 'active', 'inactive'];
 
         return $request->validate([
             'code' => [

@@ -41,7 +41,7 @@ class PartnerOfferManagementController extends Controller
             'products' => Product::orderBy('name')->get(),
             'partners' => Partner::orderBy('business_name')->get(),
             'categories' => Category::orderBy('name')->get(),
-            'statuses' => ['draft', 'active', 'inactive', 'archived'],
+            'statuses' => ['draft', 'active', 'inactive'],
         ]);
     }
 
@@ -110,15 +110,6 @@ class PartnerOfferManagementController extends Controller
             ->with('success', 'Penawaran mitra berhasil diperbarui.');
     }
 
-    public function archive(PartnerProduct $offer): RedirectResponse
-    {
-        $offer->update(['status' => 'archived']);
-
-        return redirect()
-            ->route('admin.offers.index')
-            ->with('success', 'Penawaran diarsipkan. Riwayat penawaran tetap tersimpan.');
-    }
-
     public function destroy(PartnerProduct $offer, ImageService $images): RedirectResponse
     {
         if ($offer->deliveryQuotes()->exists()) {
@@ -179,7 +170,7 @@ class PartnerOfferManagementController extends Controller
         return [
             'offer' => $offer,
             'heading' => $heading,
-            'products' => Product::whereNotIn('status', ['archived', 'discontinued'])->orderBy('name')->get(),
+            'products' => Product::whereIn('status', ['draft', 'active', 'inactive'])->orderBy('name')->get(),
             'partners' => Partner::orderBy('business_name')->get(),
             'action' => $offer->exists
                 ? route('admin.offers.update', $offer)
@@ -195,16 +186,15 @@ class PartnerOfferManagementController extends Controller
     {
         $request->merge([
             'service_areas' => $this->splitList((string) $request->input('service_areas')),
+            'partner_price' => $this->normalizeRupiahInput($request->input('partner_price')),
+            'floragate_price' => $this->normalizeRupiahInput($request->input('floragate_price')),
         ]);
 
-        $allowedStatuses = $offer?->status === 'archived'
-            ? ['archived']
-            : ['draft', 'active', 'inactive'];
+        $allowedStatuses = ['draft', 'active', 'inactive'];
 
         return $request->validate([
             'product_id' => ['required', 'integer', 'exists:products,id'],
             'partner_id' => ['required', 'integer', 'exists:partners,id'],
-            'design_name' => ['required', 'string', 'max:255'],
             'partner_price' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
             'floragate_price' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
             'service_areas' => ['nullable', 'array'],
@@ -219,15 +209,33 @@ class PartnerOfferManagementController extends Controller
         ]);
     }
 
+    private function normalizeRupiahInput(mixed $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $value = trim((string) $value);
+        if ($value === '') {
+            return null;
+        }
+
+        $value = preg_replace('/[^0-9.,]/', '', $value) ?? '';
+        $value = str_replace('.', '', $value);
+        $value = str_replace(',', '.', $value);
+
+        return $value;
+    }
+
     /**
      * @param array<string, mixed> $data
      */
     private function assertValidAssociations(array $data, ?PartnerProduct $offer = null): void
     {
         $product = Product::findOrFail($data['product_id']);
-        if (in_array($product->status, ['archived', 'discontinued'], true)) {
+        if (in_array($product->status, ['archived', 'discontinued', 'inactive'], true)) {
             throw ValidationException::withMessages([
-                'product_id' => 'Produk utama yang diarsipkan tidak dapat menerima penawaran baru.',
+                'product_id' => 'Produk utama yang nonaktif atau dihapus tidak dapat menerima penawaran baru.',
             ]);
         }
 
@@ -341,6 +349,7 @@ class PartnerOfferManagementController extends Controller
         unset($data['showcase_image'], $data['partner_reference_image']);
         $data['service_areas'] = array_values($data['service_areas'] ?? []);
         $data['service_area_unavailable'] = (bool) ($data['service_area_unavailable'] ?? false);
+        $data['design_name'] = 'Varian ukuran standar';
 
         return $data;
     }

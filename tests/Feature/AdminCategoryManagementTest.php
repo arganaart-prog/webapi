@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Models\Category;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class AdminCategoryManagementTest extends TestCase
@@ -36,6 +38,37 @@ class AdminCategoryManagementTest extends TestCase
             'name' => 'Bunga Papan Acara',
             'slug' => 'bunga-papan-acara',
         ]);
+    }
+
+    public function test_admin_can_upload_and_delete_category_catalog_image(): void
+    {
+        Storage::fake('public');
+        $admin = $this->createAdmin();
+
+        $this->actingAs($admin)->post(route('admin.categories.store'), [
+            'name' => 'Bunga Papan Wedding',
+            'description' => 'Pilihan katalog wedding.',
+            'sort_order' => 1,
+            'is_active' => 1,
+            'catalog_image' => UploadedFile::fake()->image('wedding-catalog.jpg', 800, 800),
+        ])->assertRedirect();
+
+        $category = Category::firstOrFail();
+        $this->assertSame('public', $category->catalog_image_disk);
+        $this->assertNotNull($category->catalog_image_path);
+        Storage::disk('public')->assertExists($category->catalog_image_path);
+
+        $this->actingAs($admin)->put(route('admin.categories.update', $category), [
+            'name' => 'Bunga Papan Wedding',
+            'description' => 'Pilihan katalog wedding.',
+            'sort_order' => 1,
+            'is_active' => 1,
+            'delete_catalog_image' => 1,
+        ])->assertRedirect();
+
+        $category->refresh();
+        $this->assertNull($category->catalog_image_path);
+        $this->assertNull($category->catalog_image_disk);
     }
 
     public function test_deactivating_a_category_keeps_its_record(): void

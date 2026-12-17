@@ -187,11 +187,11 @@ class PartnerProductController extends Controller
      */
     public function destroy(PartnerProduct $partnerProduct): JsonResponse
     {
-        $partnerProduct->update(['status' => 'archived']);
+        $partnerProduct->update(['status' => 'inactive']);
 
         return response()->json([
             'success' => true,
-            'message' => 'Partner offer archived; its order history was retained.',
+            'message' => 'Partner offer deactivated; its order history was retained.',
         ]);
     }
 

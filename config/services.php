@@ -42,6 +42,8 @@ return [
         'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID'),
         'api_version' => env('WHATSAPP_API_VERSION', 'v27.0'),
         'review_number' => env('WHATSAPP_REVIEW_NUMBER'),
+        'first_bot_response_delay_seconds' => (int) env('WHATSAPP_FIRST_BOT_RESPONSE_DELAY_SECONDS', 90),
+        'next_bot_response_delay_seconds' => (int) env('WHATSAPP_NEXT_BOT_RESPONSE_DELAY_SECONDS', 120),
     ],
 
     'gemini' => [

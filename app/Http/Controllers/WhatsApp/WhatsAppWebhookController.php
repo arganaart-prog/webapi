@@ -4,6 +4,7 @@ namespace App\Http\Controllers\WhatsApp;
 
 use App\Http\Controllers\Controller;
 use App\Jobs\ProcessIncomingWhatsAppMessage;
+use App\Models\Customer;
 use App\Models\WhatsAppWebhookEvent;
 use App\Services\WhatsApp\WhatsAppPhoneNumber;
 use Illuminate\Http\JsonResponse;
@@ -82,7 +83,20 @@ class WhatsAppWebhookController extends Controller
                     );
 
                     if ($event->wasRecentlyCreated) {
-                        ProcessIncomingWhatsAppMessage::dispatch($event->id)->afterCommit();
+                        $job = ProcessIncomingWhatsAppMessage::dispatch($event->id);
+                        if ($messageData['event_type'] !== 'smb_message_echoes') {
+                            $customerHasPriorMessage = Customer::query()
+                                ->where('whatsapp_number', $normalizedPhone)
+                                ->whereHas('conversations.messages', function ($query): void {
+                                    $query->where('sender_type', 'customer');
+                                })
+                                ->exists();
+                            $delaySeconds = $customerHasPriorMessage
+                                ? max(0, (int) config('services.whatsapp.next_bot_response_delay_seconds', 120))
+                                : max(0, (int) config('services.whatsapp.first_bot_response_delay_seconds', 90));
+                            $job->delay(now()->addSeconds($delaySeconds));
+                        }
+                        $job->afterCommit();
                     }
                 }
             });

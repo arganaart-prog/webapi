@@ -4,11 +4,19 @@
 
 @section('content')
 @php($serviceAreas = old('service_areas', $offer->service_areas ?? []))
+@php($partnerPriceValue = old('partner_price', $offer->partner_price))
+@php($floragatePriceValue = old('floragate_price', $offer->floragate_price))
+@php($partnerPriceDisplay = $partnerPriceValue === null || $partnerPriceValue === '' ? '' : number_format((float) $partnerPriceValue, 0, ',', '.'))
+@php($floragatePriceDisplay = $floragatePriceValue === null || $floragatePriceValue === '' ? '' : number_format((float) $floragatePriceValue, 0, ',', '.'))
 <div class="admin-page-header">
     <a class="text-decoration-none d-inline-flex align-items-center gap-1" href="{{ route('admin.offers.index') }}">&larr; Kembali ke penawaran</a>
     <div class="d-flex align-items-center gap-2 mt-2">
         <h1 class="h3 mb-0">{{ $heading }}</h1>
     </div>
+</div>
+<div class="alert alert-light border mb-3">
+    <strong>Penawaran adalah pilihan ukuran atau jumlah bunga dari satu mitra untuk satu produk utama.</strong>
+    Contoh: produk utama “Bunga Papan Wedding” dapat memiliki beberapa penawaran dengan ukuran dan harga berbeda, tanpa nama desain.
 </div>
 <form class="card border-0 shadow-sm" method="POST" action="{{ $action }}" enctype="multipart/form-data">
     @csrf
@@ -50,17 +58,14 @@
                     <input type="hidden" name="partner_id" value="{{ $offer->partner_id }}">
                 @endif
             </div>
-            <div class="col-12">
-                <label class="form-label" for="design_name">Nama desain <span class="text-danger">*</span></label>
-                <input class="form-control" id="design_name" name="design_name" value="{{ old('design_name', $offer->design_name) }}" maxlength="255" required>
-            </div>
             <div class="col-12 col-md-6">
                 <label class="form-label" for="partner_price">Harga mitra (Rp)</label>
-                <input class="form-control" id="partner_price" name="partner_price" type="number" min="0" step="0.01" value="{{ old('partner_price', $offer->partner_price) }}">
+                <input class="form-control rupiah-input" id="partner_price" name="partner_price" inputmode="numeric" autocomplete="off" value="{{ $partnerPriceDisplay }}" placeholder="450.000">
+                <div class="form-text">Masukkan Rp 450.000 sebagai <strong>450.000</strong>.</div>
             </div>
             <div class="col-12 col-md-6">
                 <label class="form-label" for="floragate_price">Harga jual Floragate (Rp)</label>
-                <input class="form-control" id="floragate_price" name="floragate_price" type="number" min="0" step="0.01" value="{{ old('floragate_price', $offer->floragate_price) }}">
+                <input class="form-control rupiah-input" id="floragate_price" name="floragate_price" inputmode="numeric" autocomplete="off" value="{{ $floragatePriceDisplay }}" placeholder="500.000">
                 <div class="form-text">Masukkan manual; sistem tidak menghitung margin otomatis.</div>
             </div>
             <div class="col-12">
@@ -81,7 +86,7 @@
             <div class="col-12 col-md-6">
                 <label class="form-label" for="status">Status</label>
                 <select class="form-select" id="status" name="status" required>
-                    @foreach (($offer->status === 'archived' ? ['archived' => 'Arsip'] : ['draft' => 'Draft', 'active' => 'Aktif', 'inactive' => 'Nonaktif']) as $value => $label)
+                    @foreach (['draft' => 'Draft', 'active' => 'Aktif', 'inactive' => 'Nonaktif'] as $value => $label)
                         <option value="{{ $value }}" @selected(old('status', $offer->status ?? 'draft') === $value)>{{ $label }}</option>
                     @endforeach
                 </select>
@@ -139,6 +144,15 @@
     @endif
 @endif
 <script>
+    document.querySelectorAll('.rupiah-input').forEach(function (input) {
+        input.addEventListener('input', function () {
+            const digits = input.value.replace(/\D/g, '');
+            input.value = digits
+                ? new Intl.NumberFormat('id-ID').format(Number(digits))
+                : '';
+        });
+    });
+
     function previewImage(input, targetId) {
         const preview = document.getElementById(targetId);
         const file = input.files && input.files[0];

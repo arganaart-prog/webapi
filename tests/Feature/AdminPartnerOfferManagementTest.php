@@ -34,12 +34,34 @@ class AdminPartnerOfferManagementTest extends TestCase
         $offers = PartnerProduct::orderBy('id')->get();
         $this->assertCount(2, $offers);
         $this->assertNotSame($offers[0]->code, $offers[1]->code);
-        $this->assertSame('Desain Mawar', $offers[0]->design_name);
+        $this->assertSame('Varian ukuran standar', $offers[0]->design_name);
         $this->assertSame('350000.00', $offers[0]->partner_price);
         $this->assertSame('550000.00', $offers[0]->floragate_price);
         $this->assertSame('400000.00', $offers[1]->partner_price);
         $this->assertSame('650000.00', $offers[1]->floragate_price);
         $this->assertSame(['Jakarta Selatan', 'Depok'], $offers[0]->service_areas);
+    }
+
+    public function test_rupiah_dot_format_is_saved_as_numeric_price(): void
+    {
+        $admin = $this->createAdmin();
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-RUPIAH',
+            'name' => 'Bunga Papan Rupiah',
+        ]);
+        $partner = $this->createPartner();
+
+        $payload = $this->offerPayload($product, $partner, 'Desain Format Harga', 350000, 550000);
+        $payload['partner_price'] = '350.000';
+        $payload['floragate_price'] = '550.000';
+
+        $this->actingAs($admin)
+            ->post(route('admin.offers.store'), $payload)
+            ->assertRedirect();
+
+        $offer = PartnerProduct::firstOrFail();
+        $this->assertSame('350000.00', $offer->partner_price);
+        $this->assertSame('550000.00', $offer->floragate_price);
     }
 
     public function test_inactive_partner_cannot_receive_a_new_offer(): void
@@ -84,7 +106,7 @@ class AdminPartnerOfferManagementTest extends TestCase
         );
     }
 
-    public function test_offer_filters_by_area_and_archive_keeps_the_offer_record(): void
+    public function test_offer_filters_by_area_and_inactive_keeps_the_offer_record(): void
     {
         $admin = $this->createAdmin();
         $product = Product::factory()->for(Category::factory())->create();
@@ -104,17 +126,19 @@ class AdminPartnerOfferManagementTest extends TestCase
             'max_price' => 160000,
         ]))
             ->assertOk()
-            ->assertSee('Desain Area');
-        $this->post(route('admin.offers.archive', $offer))
-            ->assertRedirect(route('admin.offers.index'));
+            ->assertSee($offer->code);
+        $payload = $this->offerPayload($product, $partner, 'Desain Area', 120000, 160000);
+        $payload['status'] = 'inactive';
+        $this->put(route('admin.offers.update', $offer), $payload)
+            ->assertRedirect(route('admin.offers.edit', $offer));
 
         $this->assertDatabaseHas('partner_products', [
             'id' => $offer->id,
-            'status' => 'archived',
+            'status' => 'inactive',
         ]);
     }
 
-    public function test_archiving_an_offer_preserves_order_item_history(): void
+    public function test_deactivating_an_offer_preserves_order_item_history(): void
     {
         $admin = $this->createAdmin();
         $product = Product::factory()->for(Category::factory())->create();
@@ -151,9 +175,11 @@ class AdminPartnerOfferManagementTest extends TestCase
             'updated_at' => now(),
         ]);
 
+        $payload = $this->offerPayload($product, $partner, 'Desain Bersejarah', 100000, 150000);
+        $payload['status'] = 'inactive';
         $this->actingAs($admin)
-            ->post(route('admin.offers.archive', $offer))
-            ->assertRedirect(route('admin.offers.index'));
+            ->put(route('admin.offers.update', $offer), $payload)
+            ->assertRedirect(route('admin.offers.edit', $offer));
 
         $this->assertDatabaseHas('order_items', [
             'order_id' => $orderId,

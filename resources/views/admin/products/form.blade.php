@@ -9,6 +9,11 @@
         <h1 class="h3 mb-0">{{ $heading }}</h1>
     </div>
 </div>
+<div class="alert alert-info border-0">
+    <strong>Produk utama</strong> adalah katalog umum: nama, kode, kategori, deskripsi, dan kata kunci.
+    Setelah produk dibuat, buka menu <strong>Penawaran Mitra</strong> untuk memilih mitra, harga mitra, harga jual, serta mengunggah
+    <strong>dua gambar</strong>: showcase untuk pelanggan dan referensi privat untuk mitra.
+</div>
 <form class="card border-0 shadow-sm" method="POST" action="{{ $action }}">
     @csrf
     @if ($method !== 'POST')
@@ -51,12 +56,9 @@
             <div class="col-12 col-md-4">
                 <label class="form-label" for="status">Status</label>
                 <select class="form-select" id="status" name="status" required>
-                    @foreach (['draft' => 'Draft', 'active' => 'Aktif', 'archived' => 'Arsip'] as $value => $label)
+                    @foreach (['draft' => 'Draft', 'active' => 'Aktif', 'inactive' => 'Nonaktif'] as $value => $label)
                         <option value="{{ $value }}" @selected(old('status', $product->status) === $value)>{{ $label }}</option>
                     @endforeach
-                    @if ($product->exists && in_array($product->status, ['inactive', 'discontinued'], true))
-                        <option value="{{ $product->status }}" @selected(old('status', $product->status) === $product->status)>{{ $product->status === 'inactive' ? 'Nonaktif (legacy)' : 'Dihentikan (legacy)' }}</option>
-                    @endif
                 </select>
             </div>
         </div>

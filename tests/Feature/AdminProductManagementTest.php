@@ -23,7 +23,7 @@ class AdminProductManagementTest extends TestCase
         $this->actingAs($admin)->get('/admin')->assertOk()->assertSee('Dashboard katalog');
     }
 
-    public function test_admin_can_create_update_and_archive_a_product_without_changing_its_code(): void
+    public function test_admin_can_create_update_and_deactivate_a_product_without_changing_its_code(): void
     {
         $admin = $this->createAdmin();
         $category = Category::factory()->create(['name' => 'Bunga Papan']);
@@ -57,11 +57,17 @@ class AdminProductManagementTest extends TestCase
             'status' => 'active',
         ]);
 
-        $this->post(route('admin.products.archive', $product))->assertRedirect(route('admin.products.index'));
+        $this->put(route('admin.products.update', $product), [
+            'code' => $code,
+            'name' => 'Papan Ucapan Bahagia Premium',
+            'category_id' => $category->id,
+            'keywords' => 'premium, papan',
+            'status' => 'inactive',
+        ])->assertRedirect(route('admin.products.show', $product));
         $this->assertDatabaseHas('products', [
             'id' => $product->id,
             'code' => $code,
-            'status' => 'archived',
+            'status' => 'inactive',
             'deleted_at' => null,
         ]);
     }
