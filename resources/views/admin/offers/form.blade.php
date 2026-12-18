@@ -71,7 +71,7 @@
             <div class="col-12">
                 <label class="form-label" for="service_areas">Area layanan penawaran</label>
                 <textarea class="form-control" id="service_areas" name="service_areas" rows="2" placeholder="Jakarta Selatan, Depok">{{ is_array($serviceAreas) ? implode(', ', $serviceAreas) : $serviceAreas }}</textarea>
-                <div class="form-text">Pisahkan dengan koma. Bisa ditandai belum tersedia untuk publikasi.</div>
+                <div class="form-text">Pisahkan dengan koma. Area pada penawaran inilah yang dipakai untuk mencocokkan permintaan ongkir; area profil mitra saja tidak cukup.</div>
             </div>
             <div class="col-12">
                 <div class="form-check">
@@ -90,7 +90,7 @@
                         <option value="{{ $value }}" @selected(old('status', $offer->status ?? 'draft') === $value)>{{ $label }}</option>
                     @endforeach
                 </select>
-                <div class="form-text">Penawaran aktif hanya bisa diterbitkan jika seluruh data dan kedua gambar lengkap.</div>
+                <div class="form-text">Agar bisa menerima permintaan ongkir, penawaran harus aktif, memiliki kedua harga, area layanan, serta gambar showcase dan referensi yang valid.</div>
             </div>
             <div class="col-12">
                 <label class="form-label" for="production_notes">Keterangan produksi / konfirmasi</label>

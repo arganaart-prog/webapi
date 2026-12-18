@@ -2,7 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\Category;
 use App\Models\Partner;
+use App\Models\PartnerProduct;
+use App\Models\Product;
+use App\Models\ProductImage;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -119,6 +123,72 @@ class AdminPartnerManagementTest extends TestCase
             ->assertSee('Bandung');
 
         $this->assertSame(['Bandung'], $partner->fresh()->service_areas);
+    }
+
+    public function test_partner_list_shows_why_a_partner_cannot_receive_delivery_requests(): void
+    {
+        $admin = $this->createAdmin();
+        Partner::create([
+            'business_name' => 'Florist Belum Siap',
+            'contact_person' => 'Ayu',
+            'whatsapp_number' => '+6281234567890',
+            'service_areas' => ['Malang'],
+            'status' => 'active',
+            'communication_consent' => false,
+        ]);
+
+        $this->actingAs($admin)
+            ->get(route('admin.partners.index'))
+            ->assertOk()
+            ->assertSee('Izin WhatsApp belum aktif')
+            ->assertSee('Belum ada penawaran aktif berarea')
+            ->assertSee('Kelola penawaran');
+    }
+
+    public function test_partner_list_marks_published_area_offer_as_ready_for_delivery_requests(): void
+    {
+        $admin = $this->createAdmin();
+        $product = Product::factory()->for(Category::factory())->create(['status' => 'active']);
+        $partner = Partner::create([
+            'business_name' => 'Florist Siap',
+            'contact_person' => 'Ayu',
+            'whatsapp_number' => '+6281234567890',
+            'service_areas' => ['Malang'],
+            'status' => 'active',
+            'communication_consent' => true,
+        ]);
+        $offer = PartnerProduct::create([
+            'product_id' => $product->id,
+            'partner_id' => $partner->id,
+            'code' => 'FG-READY-OFFER',
+            'design_name' => 'Desain Siap',
+            'partner_price' => 300000,
+            'floragate_price' => 450000,
+            'service_areas' => ['Malang'],
+            'service_area_unavailable' => false,
+            'status' => 'active',
+        ]);
+        ProductImage::create([
+            'product_id' => $product->id,
+            'partner_product_id' => $offer->id,
+            'image_path' => 'offers/showcase-public.jpg',
+            'disk' => 'public',
+            'image_type' => 'showcase',
+            'is_current' => true,
+        ]);
+        ProductImage::create([
+            'product_id' => $product->id,
+            'partner_product_id' => $offer->id,
+            'image_path' => 'offers/reference-private.jpg',
+            'disk' => 'local',
+            'image_type' => 'partner_reference',
+            'is_current' => true,
+        ]);
+
+        $this->actingAs($admin)
+            ->get(route('admin.partners.index'))
+            ->assertOk()
+            ->assertSee('Siap (1 penawaran)');
     }
 
     public function test_admin_can_permanently_delete_an_unused_partner(): void

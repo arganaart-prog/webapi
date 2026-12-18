@@ -40,7 +40,7 @@
             <div class="col-12">
                 <label class="form-label" for="service_areas">Area layanan <span class="text-danger">*</span></label>
                 <textarea class="form-control" id="service_areas" name="service_areas" rows="2" placeholder="Jakarta Selatan, Depok" required>{{ old('service_areas', implode(', ', $partner->service_areas ?? [])) }}</textarea>
-                <div class="form-text">Pisahkan beberapa area dengan koma atau baris baru.</div>
+                <div class="form-text">Pisahkan beberapa area dengan koma atau baris baru. Area untuk permintaan ongkir juga wajib dicantumkan pada setiap penawaran produk.</div>
             </div>
             <div class="col-12 col-md-6">
                 <label class="form-label" for="city">Kota</label>
@@ -65,6 +65,7 @@
                 <div class="form-check mb-2">
                     <input class="form-check-input" id="communication_consent" name="communication_consent" type="checkbox" value="1" @checked(old('communication_consent', $partner->communication_consent))>
                     <label class="form-check-label" for="communication_consent">Mitra menyetujui komunikasi operasional</label>
+                    <div class="form-text">Wajib aktif agar permintaan ongkir dapat dikirim ke WhatsApp mitra.</div>
                 </div>
             </div>
             <div class="col-12">

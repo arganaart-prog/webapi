@@ -36,7 +36,7 @@
 <div class="card border-0 shadow-sm">
     <div class="table-responsive">
         <table class="table table-hover align-middle mb-0">
-            <thead class="table-light"><tr><th>Mitra</th><th>Kontak</th><th>Area layanan</th><th>Penawaran</th><th>Status</th><th></th></tr></thead>
+            <thead class="table-light"><tr><th>Mitra</th><th>Kontak</th><th>Area layanan</th><th>Penawaran</th><th>Kesiapan ongkir</th><th>Status</th><th></th></tr></thead>
             <tbody>
             @forelse ($partners as $partner)
                 @php($status = $partner->status->value)
@@ -45,6 +45,22 @@
                     <td>{{ $partner->contact_person }}<br><small class="text-secondary">{{ $partner->whatsapp_number }}</small></td>
                     <td>{{ implode(', ', $partner->service_areas ?? []) }}</td>
                     <td>{{ $partner->partner_products_count }}</td>
+                    <td>
+                        @if ($status !== 'active')
+                            <span class="badge text-bg-secondary">Mitra belum aktif</span>
+                        @endif
+                        @if (!$partner->communication_consent)
+                            <span class="badge text-bg-warning">Izin WhatsApp belum aktif</span>
+                        @endif
+                        @if ($partner->delivery_eligible_offers_count === 0)
+                            <span class="badge text-bg-warning">Belum ada penawaran aktif berarea</span>
+                        @endif
+                        @if ($status === 'active' && $partner->communication_consent && $partner->delivery_eligible_offers_count > 0)
+                            <span class="badge text-bg-success">Siap ({{ $partner->delivery_eligible_offers_count }} penawaran)</span>
+                        @endif
+                        <br>
+                        <a href="{{ route('admin.offers.index', ['partner_id' => $partner->id]) }}">Kelola penawaran</a>
+                    </td>
                     <td><span class="badge text-bg-{{ $status === 'active' ? 'success' : 'secondary' }}">{{ ucfirst($status) }}</span></td>
                     <td class="text-end text-nowrap">
                         <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.partners.edit', $partner) }}">Edit</a>
@@ -56,7 +72,7 @@
                     </td>
                 </tr>
             @empty
-                <tr><td class="text-center text-secondary py-4" colspan="6">Belum ada mitra.</td></tr>
+                <tr><td class="text-center text-secondary py-4" colspan="7">Belum ada mitra.</td></tr>
             @endforelse
             </tbody>
         </table>

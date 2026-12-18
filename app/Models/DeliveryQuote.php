@@ -14,6 +14,7 @@ class DeliveryQuote extends Model
         'conversation_id',
         'service_area',
         'destination_name',
+        'destination_address',
         'location_source_url',
         'status',
         'quoted_fee',

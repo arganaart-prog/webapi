@@ -21,6 +21,46 @@ class WhatsAppCloudApiService
         ]);
     }
 
+    /**
+     * @param array<int, string> $bodyParameters
+     */
+    public function sendTemplate(
+        string $recipient,
+        string $templateName,
+        string $language,
+        array $bodyParameters
+    ): string {
+        if (!preg_match('/^[a-z0-9_]+$/', $templateName) || trim($language) === '' || $bodyParameters === []) {
+            throw new \InvalidArgumentException('A valid WhatsApp template name, language, and body parameters are required.');
+        }
+
+        $parameters = [];
+        foreach (array_values($bodyParameters) as $parameter) {
+            if (!is_string($parameter) || trim($parameter) === '') {
+                throw new \InvalidArgumentException('WhatsApp template body parameters must be non-empty strings.');
+            }
+
+            $parameters[] = [
+                'type' => 'text',
+                'text' => $parameter,
+            ];
+        }
+
+        return $this->send([
+            'messaging_product' => 'whatsapp',
+            'to' => app(WhatsAppPhoneNumber::class)->graphRecipient($recipient),
+            'type' => 'template',
+            'template' => [
+                'name' => $templateName,
+                'language' => ['code' => $language],
+                'components' => [[
+                    'type' => 'body',
+                    'parameters' => $parameters,
+                ]],
+            ],
+        ]);
+    }
+
     public function sendImage(string $recipient, string $imageUrl, string $caption): string
     {
         return $this->send([

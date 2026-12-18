@@ -42,6 +42,14 @@ return [
         'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID'),
         'api_version' => env('WHATSAPP_API_VERSION', 'v27.0'),
         'review_number' => env('WHATSAPP_REVIEW_NUMBER'),
+        'delivery_quote_template' => [
+            'enabled' => filter_var(
+                env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_ENABLED', false),
+                FILTER_VALIDATE_BOOLEAN
+            ),
+            'name' => env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_NAME', 'cek_ongkir_mitra'),
+            'language' => env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_LANGUAGE', 'id'),
+        ],
         'first_bot_response_delay_seconds' => (int) env('WHATSAPP_FIRST_BOT_RESPONSE_DELAY_SECONDS', 90),
         'next_bot_response_delay_seconds' => (int) env('WHATSAPP_NEXT_BOT_RESPONSE_DELAY_SECONDS', 120),
     ],
@@ -55,6 +63,10 @@ return [
         'nominatim_url' => env(
             'OPENSTREETMAP_NOMINATIM_URL',
             'https://nominatim.openstreetmap.org/search'
+        ),
+        'nominatim_reverse_url' => env(
+            'OPENSTREETMAP_NOMINATIM_REVERSE_URL',
+            'https://nominatim.openstreetmap.org/reverse'
         ),
     ],
 

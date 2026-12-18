@@ -15,7 +15,12 @@ class PartnerManagementController extends Controller
     public function index(Request $request): View
     {
         $partners = Partner::query()
-            ->withCount('partnerProducts')
+            ->withCount([
+                'partnerProducts',
+                'partnerProducts as delivery_eligible_offers_count' => fn ($query) => $query
+                    ->published()
+                    ->whereJsonLength('service_areas', '>', 0),
+            ])
             ->when($request->filled('search'), function ($query) use ($request) {
                 $search = trim((string) $request->input('search'));
                 $query->where(function ($searchQuery) use ($search) {

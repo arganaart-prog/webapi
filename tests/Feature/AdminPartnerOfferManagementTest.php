@@ -16,6 +16,15 @@ class AdminPartnerOfferManagementTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_offer_form_explains_that_its_service_area_controls_delivery_matching(): void
+    {
+        $this->actingAs($this->createAdmin())
+            ->get(route('admin.offers.create'))
+            ->assertOk()
+            ->assertSee('Area pada penawaran inilah yang dipakai untuk mencocokkan permintaan ongkir')
+            ->assertSee('area profil mitra saja tidak cukup');
+    }
+
     public function test_admin_can_create_multiple_designs_for_the_same_partner_and_product(): void
     {
         $admin = $this->createAdmin();

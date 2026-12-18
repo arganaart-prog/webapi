@@ -161,6 +161,19 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             return;
         }
 
+        if (($payload['message_type'] ?? '') === 'location') {
+            $this->processCustomerLocation(
+                $event,
+                $payload,
+                $customer,
+                $conversation,
+                $cloudApi,
+                $locations,
+                $phoneNumbers
+            );
+            return;
+        }
+
         if (($payload['message_type'] ?? 'text') !== 'text' || trim((string) $customerMessage->content) === '') {
             $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
             return;
@@ -453,6 +466,80 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         return "{$greeting}, terima kasih sudah menghubungi Floragate.\n\n{$response}";
     }
 
+    private function processCustomerLocation(
+        WhatsAppWebhookEvent $event,
+        array $payload,
+        Customer $customer,
+        Conversation $conversation,
+        WhatsAppCloudApiService $cloudApi,
+        OpenStreetMapLocationService $locations,
+        WhatsAppPhoneNumber $phoneNumbers
+    ): void {
+        $contextData = $conversation->context_data ?? [];
+        $pending = $contextData['pending_delivery_location_confirmation'] ?? null;
+        if (!is_array($pending)) {
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        $createdAt = strtotime((string) ($pending['created_at'] ?? ''));
+        if ($createdAt === false || $createdAt < now()->subDay()->timestamp) {
+            unset($contextData['pending_delivery_location_confirmation']);
+            $conversation->forceFill(['context_data' => $contextData])->save();
+            $responseMessage = $this->createAiReply(
+                $event,
+                $conversation,
+                'Permintaan ongkir sebelumnya sudah kedaluwarsa. Kirim kembali pertanyaan ongkir beserta lokasi tujuan, ya.'
+            );
+            $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        $locationPayload = $payload['message']['location'] ?? [];
+        $latitude = is_array($locationPayload) ? ($locationPayload['latitude'] ?? null) : null;
+        $longitude = is_array($locationPayload) ? ($locationPayload['longitude'] ?? null) : null;
+        $resolved = is_numeric($latitude) && is_numeric($longitude)
+            ? $locations->resolveCoordinates((float) $latitude, (float) $longitude)
+            : null;
+
+        if ($resolved === null) {
+            $responseMessage = $this->createAiReply(
+                $event,
+                $conversation,
+                'Pin lokasinya belum terbaca. Boleh tuliskan nama kota atau kecamatan tujuan, atau kirim ulang pin lokasi lewat WhatsApp?'
+            );
+            $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
+            $conversation->forceFill(['last_message_at' => now()])->save();
+            $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+            return;
+        }
+
+        unset($contextData['pending_delivery_location_confirmation']);
+        $conversation->forceFill(['context_data' => $contextData])->save();
+        $body = is_string($pending['original_message'] ?? null)
+            ? $pending['original_message']
+            : 'Permintaan ongkir ke lokasi yang dibagikan pelanggan';
+        $this->requestDeliveryQuotes(
+            $event,
+            $customer,
+            $conversation,
+            $body,
+            $cloudApi,
+            $locations,
+            $phoneNumbers,
+            null,
+            [
+                'destination_name' => $resolved['place_name'],
+                'service_area' => $resolved['area'],
+                'full_address' => $resolved['full_address'],
+                'source_url' => $resolved['source_url'],
+            ]
+        );
+        $conversation->forceFill(['last_message_at' => now()])->save();
+        $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+    }
+
     private function shouldAskOccasion(string $body, array $intent, array $contextData): bool
     {
         if (!empty($contextData['customer_occasion']) || $this->detectOccasion($body) !== null) {
@@ -477,18 +564,28 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         WhatsAppCloudApiService $cloudApi,
         OpenStreetMapLocationService $locations,
         WhatsAppPhoneNumber $phoneNumbers,
-        ?string $confirmedArea = null
+        ?string $confirmedArea = null,
+        ?array $resolvedLocation = null
     ): void {
-        $location = $this->resolveDeliveryLocation($body, $locations, $confirmedArea);
+        $location = $resolvedLocation ?? $this->resolveDeliveryLocation($body, $locations, $confirmedArea);
         if ($location === null) {
-            $candidateArea = $this->findRecentDeliveryArea($conversation);
             $this->askToConfirmDeliveryLocation(
                 $event,
                 $customer,
                 $conversation,
                 $body,
-                $candidateArea,
                 $cloudApi
+            );
+            return;
+        }
+        if (isset($location['ambiguous_candidates'])) {
+            $this->askToConfirmDeliveryLocation(
+                $event,
+                $customer,
+                $conversation,
+                $body,
+                $cloudApi,
+                $location['ambiguous_candidates']
             );
             return;
         }
@@ -541,6 +638,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                     'conversation_id' => $conversation->id,
                     'service_area' => $area,
                     'destination_name' => $location['destination_name'],
+                    'destination_address' => $location['full_address'] ?? null,
                     'location_source_url' => $location['source_url'],
                     'status' => 'requested',
                     'expires_at' => now()->addDay(),
@@ -552,8 +650,26 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             }
 
             $reference = 'FGDQ-'.$quote->id;
-            $requestMessage = "Halo, pelanggan bertanya tentang ongkos kirim ke {$area}. Pesan pelanggan: \"{$body}\".\n\nMohon bantu cek estimasi ongkos kirim untuk tujuan tersebut dan infokan apakah ada ketentuan khusus.\n\nBalas dengan format: {$reference} ONGKIR: [nominal rupiah]. Contoh: {$reference} ONGKIR: 25000.";
-            $wamid = $cloudApi->sendText($offer->partner->whatsapp_number, $requestMessage);
+            $fullAddress = is_string($location['full_address'] ?? null)
+                ? trim($location['full_address'])
+                : '';
+            $destinationAddress = $fullAddress !== ''
+                ? $fullAddress
+                : $location['destination_name'].', '.$area;
+            $templateEnabled = (bool) config('services.whatsapp.delivery_quote_template.enabled', false);
+            if ($templateEnabled) {
+                $wamid = $cloudApi->sendTemplate(
+                    $offer->partner->whatsapp_number,
+                    (string) config('services.whatsapp.delivery_quote_template.name'),
+                    (string) config('services.whatsapp.delivery_quote_template.language'),
+                    [$area, $location['destination_name']]
+                );
+                $deliveryMode = 'template';
+            } else {
+                $requestMessage = "Halo, pelanggan bertanya tentang ongkos kirim.\nTujuan: {$location['destination_name']}, {$area}.\nAlamat/detail lokasi: {$destinationAddress}.\nPesan pelanggan: \"{$body}\".\n\nMohon bantu cek estimasi ongkos kirim untuk tujuan tersebut dan infokan apakah ada ketentuan khusus.\n\nBalas dengan format: {$reference} ONGKIR: [nominal rupiah]. Contoh: {$reference} ONGKIR: 25000.";
+                $wamid = $cloudApi->sendText($offer->partner->whatsapp_number, $requestMessage);
+                $deliveryMode = 'text';
+            }
             $quote->forceFill([
                 'partner_request_message_id' => $wamid,
                 'requested_at' => now(),
@@ -562,6 +678,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                 'delivery_quote_id' => $quote->id,
                 'partner_id' => $offer->partner_id,
                 'whatsapp_message_id' => $wamid,
+                'delivery_mode' => $deliveryMode,
             ]);
         }
 
@@ -591,6 +708,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         $area = $location['service_area'];
         $message = "Permintaan ongkos kirim perlu tindak lanjut manual.\n"
             ."Tujuan terdeteksi: {$placeName}, {$area}.\n"
+            .(is_string($location['full_address'] ?? null) ? "Alamat/detail lokasi: {$location['full_address']}.\n" : '')
             ."Nomor pelanggan: {$customer->whatsapp_number}\n"
             ."Pesan pelanggan: \"{$body}\"\n"
             ."Belum ada mitra aktif yang dapat dimintai estimasi untuk area ini.\n"
@@ -617,20 +735,21 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         Customer $customer,
         Conversation $conversation,
         string $body,
-        ?string $candidateArea,
-        WhatsAppCloudApiService $cloudApi
+        WhatsAppCloudApiService $cloudApi,
+        array $candidates = []
     ): void {
         $destination = $this->deliveryDestinationName($body);
         $contextData = $conversation->context_data ?? [];
         $contextData['pending_delivery_location_confirmation'] = [
             'original_message' => $body,
             'destination' => $destination,
-            'candidate_area' => $candidateArea,
+            'candidate_area' => null,
+            'candidates' => $candidates,
             'created_at' => now()->toIso8601String(),
         ];
         $conversation->forceFill(['context_data' => $contextData])->save();
 
-        $reply = $this->deliveryLocationClarification($event, $destination, $candidateArea);
+        $reply = $this->deliveryLocationClarification($event, $destination, null, $candidates);
         $responseMessage = $this->createAiReply($event, $conversation, $reply);
         $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
         $conversation->forceFill(['last_message_at' => now()])->save();
@@ -708,7 +827,12 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         $responseMessage = $this->createAiReply(
             $event,
             $conversation,
-            $this->deliveryLocationClarification($event, $destination, null)
+            $this->deliveryLocationClarification(
+                $event,
+                $destination,
+                null,
+                is_array($pending['candidates'] ?? null) ? $pending['candidates'] : []
+            )
         );
         $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
         $conversation->forceFill(['last_message_at' => now()])->save();
@@ -823,13 +947,35 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
     private function deliveryLocationClarification(
         WhatsAppWebhookEvent $event,
         string $destination,
-        ?string $candidateArea
+        ?string $candidateArea,
+        array $candidates = []
     ): string {
         if ($candidateArea !== null) {
             $replies = [
                 "Agar saya tidak salah menanyakan ongkir, apakah {$destination} yang dimaksud berada di {$candidateArea}? Jika berbeda, sebutkan kota atau kecamatan yang benar.",
                 "Saya menemukan {$destination} di {$candidateArea}. Apakah itu tujuan yang Anda maksud? Kalau bukan, beri tahu kota atau kecamatannya.",
                 "Boleh konfirmasi, {$destination} berada di {$candidateArea}, ya? Jika lokasinya berbeda, mohon sebutkan kota atau kecamatan yang tepat.",
+            ];
+        } elseif ($candidates !== []) {
+            $options = collect($candidates)
+                ->filter(fn (mixed $candidate): bool => is_array($candidate)
+                    && is_string($candidate['place_name'] ?? null)
+                    && is_string($candidate['area'] ?? null))
+                ->map(fn (array $candidate): string => $candidate['place_name'].' — '.$candidate['area']
+                    .(is_string($candidate['province'] ?? null) ? ', '.$candidate['province'] : ''))
+                ->unique()
+                ->take(5)
+                ->implode('; ');
+            $replies = [
+                "Saya menemukan beberapa hasil untuk {$destination}: {$options}. Kota atau kecamatan mana yang benar? Jika masih ragu, kirim pin lokasi lewat WhatsApp.",
+                "Ada beberapa lokasi yang cocok dengan {$destination} ({$options}). Sebutkan kota/kecamatan yang dimaksud, atau kirim pin lokasi agar tidak salah tujuan.",
+                "Untuk {$destination}, hasil pencarian lebih dari satu: {$options}. Boleh pastikan kota atau kecamatannya? Anda juga bisa mengirim pin lokasi lewat WhatsApp.",
+            ];
+        } elseif ($destination !== 'lokasi yang Anda maksud') {
+            $replies = [
+                "Saya belum menemukan {$destination} dengan pasti. Boleh kirim pin lokasi lewat WhatsApp, atau tuliskan kota/kecamatan tujuan?",
+                "Lokasi {$destination} belum bisa saya pastikan. Silakan kirim share location/pin lewat WhatsApp atau sebutkan kota dan kecamatannya.",
+                "Agar tidak salah meminta ongkir, mohon kirim pin lokasi {$destination} lewat WhatsApp. Jika lebih mudah, tuliskan kota atau kecamatannya.",
             ];
         } else {
             $replies = [
@@ -1238,7 +1384,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
     }
 
     /**
-     * @return array{service_area: string, destination_name: string, source_url: ?string}|null
+     * @return array{service_area: string, destination_name: string, full_address: ?string, source_url: ?string}|array{ambiguous_candidates: array<int, array<string, string>>}|null
      */
     private function resolveDeliveryLocation(
         string $body,
@@ -1252,6 +1398,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             return [
                 'service_area' => $confirmedArea,
                 'destination_name' => $destination === 'lokasi yang Anda maksud' ? $confirmedArea : $destination,
+                'full_address' => null,
                 'source_url' => null,
             ];
         }
@@ -1261,6 +1408,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             return [
                 'service_area' => $explicitArea,
                 'destination_name' => $destination === 'lokasi yang Anda maksud' ? $explicitArea : $destination,
+                'full_address' => null,
                 'source_url' => null,
             ];
         }
@@ -1274,10 +1422,14 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         if ($resolved === null) {
             return null;
         }
+        if (($resolved['resolution'] ?? null) === 'ambiguous') {
+            return ['ambiguous_candidates' => $resolved['candidates']];
+        }
 
         return [
             'service_area' => $this->matchPartnerServiceArea($resolved['area'], $areas) ?? $resolved['area'],
             'destination_name' => $resolved['place_name'],
+            'full_address' => $resolved['full_address'],
             'source_url' => $resolved['source_url'],
         ];
     }
@@ -1338,26 +1490,6 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         return preg_replace('/\s+kota$/u', '', $normalized) ?? $normalized;
     }
 
-    private function findRecentDeliveryArea(Conversation $conversation): ?string
-    {
-        $areas = $this->deliveryAreaOptions();
-        $recentMessages = Message::query()
-            ->where('conversation_id', $conversation->id)
-            ->where('sender_type', 'customer')
-            ->orderByDesc('id')
-            ->limit(10)
-            ->get(['content']);
-
-        foreach ($recentMessages as $message) {
-            $area = $this->matchDeliveryArea((string) $message->content, $areas);
-            if ($area !== null) {
-                return $area;
-            }
-        }
-
-        return null;
-    }
-
     private function deliveryAreaOptions(): \Illuminate\Support\Collection
     {
         $areas = collect();
@@ -1395,7 +1527,16 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         $message = mb_strtolower($body);
 
         return $areas
-            ->filter(fn (string $area): bool => str_contains($message, mb_strtolower($area)))
+            ->filter(function (string $area) use ($message): bool {
+                if (str_contains($message, mb_strtolower($area))) {
+                    return true;
+                }
+
+                $areaKey = $this->deliveryAreaComparisonKey($area);
+                $pattern = '/(?<![\p{L}\p{N}])'.preg_quote($areaKey, '/').'(?![\p{L}\p{N}])/u';
+
+                return preg_match($pattern, $message) === 1;
+            })
             ->sortByDesc(fn (string $area): int => mb_strlen($area))
             ->first();
     }
@@ -1958,6 +2099,81 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             return;
         }
 
+        if (!preg_match('/\bFGSR-\d+\b/i', $body)) {
+            $pendingDeliveryQuotes = DeliveryQuote::query()
+                ->whereHas('partnerProduct', fn (Builder $query) => $query->where('partner_id', $partner->id))
+                ->whereIn('status', ['requested', 'needs_clarification'])
+                ->where(fn (Builder $query) => $query->whereNull('expires_at')->orWhere('expires_at', '>', now()))
+                ->get();
+            if ($pendingDeliveryQuotes->isNotEmpty()) {
+                $normalizedBody = mb_strtolower($body);
+                $destinationMatches = $pendingDeliveryQuotes
+                    ->filter(fn (DeliveryQuote $quote): bool => is_string($quote->destination_name)
+                        && $quote->destination_name !== ''
+                        && str_contains($normalizedBody, mb_strtolower($quote->destination_name)))
+                    ->values();
+                $areaMatches = $pendingDeliveryQuotes
+                    ->filter(fn (DeliveryQuote $quote): bool => is_string($quote->service_area)
+                        && str_contains($normalizedBody, mb_strtolower($quote->service_area)))
+                    ->values();
+                $hasPendingStockRequests = StockRequest::query()
+                    ->where('partner_id', $partner->id)
+                    ->whereIn('status', [
+                        StockRequestStatus::Pending->value,
+                        StockRequestStatus::SentToPartner->value,
+                    ])
+                    ->where(fn (Builder $query) => $query->whereNull('expires_at')->orWhere('expires_at', '>', now()))
+                    ->exists();
+                $matchedQuote = $destinationMatches->count() === 1
+                    ? $destinationMatches->first()
+                    : ($destinationMatches->isEmpty() && $areaMatches->count() === 1
+                        ? $areaMatches->first()
+                        : null);
+
+                if (
+                    $matchedQuote === null
+                    && $pendingDeliveryQuotes->count() === 1
+                    && !$hasPendingStockRequests
+                    && preg_match('/\d|\b(?:ongkir|ongkos|biaya|tarif|estimasi|pengiriman|lokasi|tujuan)\b/iu', $body)
+                ) {
+                    $matchedQuote = $pendingDeliveryQuotes->first();
+                }
+
+                if ($matchedQuote !== null) {
+                    $this->processDeliveryQuoteReply(
+                        $event,
+                        $payload,
+                        $partner,
+                        $matchedQuote->id,
+                        $body,
+                        $phoneNumbers,
+                        $cloudApi,
+                        true
+                    );
+                    return;
+                }
+
+                if ($pendingDeliveryQuotes->count() > 1 && !$hasPendingStockRequests) {
+                    $destinations = $pendingDeliveryQuotes
+                        ->map(fn (DeliveryQuote $quote): string => ($quote->destination_name ?: 'Tujuan tidak diketahui')
+                            .' ('.$quote->service_area.')')
+                        ->unique()
+                        ->implode('; ');
+                    $cloudApi->sendText(
+                        $partner->whatsapp_number,
+                        "Terima kasih. Ada beberapa permintaan ongkir aktif: {$destinations}. Mohon balas dengan menyebutkan nama tujuan yang Anda cek."
+                    );
+                    Log::warning('WhatsApp delivery quote reply was ambiguous because the partner has multiple pending requests.', [
+                        'event_id' => $event->id,
+                        'partner_id' => $partner->id,
+                        'delivery_quote_ids' => $pendingDeliveryQuotes->pluck('id')->all(),
+                    ]);
+                    $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
+                    return;
+                }
+            }
+        }
+
         $referenceId = null;
         if (preg_match('/\bFGSR-(\d+)\b/i', $body, $matches)) {
             $referenceId = (int) $matches[1];
@@ -2114,7 +2330,8 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         int $quoteId,
         string $body,
         WhatsAppPhoneNumber $phoneNumbers,
-        WhatsAppCloudApiService $cloudApi
+        WhatsAppCloudApiService $cloudApi,
+        bool $allowUnlabeledFee = false
     ): void {
         $quote = DeliveryQuote::with([
             'partnerProduct.product',
@@ -2165,7 +2382,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             ]
         );
 
-        $fee = $this->parseDeliveryFee($body);
+        $fee = $this->parseDeliveryFee($body, $allowUnlabeledFee);
         $quote->forceFill([
             'partner_response' => $body,
             'partner_response_event_id' => $event->id,
@@ -2276,7 +2493,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         $event->forceFill(['status' => 'processed', 'processed_at' => now()])->save();
     }
 
-    private function parseDeliveryFee(string $body): ?int
+    private function parseDeliveryFee(string $body, bool $allowUnlabeledFee = false): ?int
     {
         if (
             preg_match('/\d[\d.,]*\s*-\s*\d[\d.,]*/', $body)
@@ -2285,11 +2502,19 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             return null;
         }
 
-        if (!preg_match(
+        $matched = preg_match(
             '/\b(?:ongkir|ongkos\s+kirim|biaya\s+(?:kirim|pengiriman))\s*[:=]\s*(?:rp\s*)?([\d][\d.,]*)\b/iu',
             $body,
             $matches
-        )) {
+        );
+        if (!$matched && $allowUnlabeledFee) {
+            $matched = preg_match(
+                '/^\s*(?:(?:ongkir|ongkos\s+kirim|biaya\s+(?:kirim|pengiriman))\s*[:=]?\s*)?(?:rp\s*)?([\d][\d.,]*)\s*$/iu',
+                $body,
+                $matches
+            );
+        }
+        if (!$matched) {
             return null;
         }
 
