@@ -684,7 +684,7 @@ class WhatsAppWebhookTest extends TestCase
         $this->runJob($event);
 
         $clarification = $event->fresh()->responseMessage;
-        $this->assertStringContainsString('kota atau kecamatan mana', (string) $clarification?->content);
+        $this->assertStringContainsString('kota atau kecamatan', (string) $clarification?->content);
         $this->assertDatabaseCount('delivery_quotes', 0);
         Http::assertSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
@@ -801,7 +801,8 @@ class WhatsAppWebhookTest extends TestCase
         $this->assertStringContainsString('Institut Teknologi Sepuluh Nopember (ITS)', (string) $estimate?->content);
         $this->assertStringContainsString('Surabaya', (string) $estimate?->content);
         $this->assertStringContainsString('Rp 25.000', (string) $estimate?->content);
-        $this->assertStringContainsString('Apakah lokasi tersebut yang Anda maksud?', (string) $estimate?->content);
+        $this->assertStringContainsString('Apakah', (string) $estimate?->content);
+        $this->assertStringContainsString('?', (string) $estimate?->content);
         $this->assertStringContainsString('OpenStreetMap contributors', (string) $estimate?->content);
 
         $confirmationEvent = $this->createEvent('wamid.delivery-its-confirmed', 'message', [
@@ -899,7 +900,7 @@ class WhatsAppWebhookTest extends TestCase
 
         $this->assertDatabaseCount('delivery_quotes', 0);
         $clarification = $event->fresh()->responseMessage;
-        $this->assertStringContainsString('kota atau kecamatan mana', (string) $clarification?->content);
+        $this->assertStringContainsString('kota atau kecamatan', (string) $clarification?->content);
         Http::assertNotSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
             && in_array($request['to'], ['6281234567891', '6281234567892'], true)
@@ -929,15 +930,16 @@ class WhatsAppWebhookTest extends TestCase
         $landmarkEvent = $this->createEvent('wamid.delivery-landmark', 'message', [
             'phone' => '+6281234567890',
             'contact_name' => 'Pelanggan',
-            'body' => 'Untuk ongkir ke daerah Sego Sambel Cak Uut apakah ada biaya tambahan?',
+            'body' => 'Ongkir ke Institut Teknologi Nasional kena berapa?',
             'message_type' => 'text',
             'message' => ['id' => 'wamid.delivery-landmark', 'type' => 'text'],
         ]);
         $this->runJob($landmarkEvent);
 
         $clarification = $landmarkEvent->fresh()->responseMessage;
-        $this->assertStringContainsString('Sego Sambel Cak Uut', (string) $clarification?->content);
+        $this->assertStringContainsString('Institut Teknologi Nasional', (string) $clarification?->content);
         $this->assertStringContainsString('Malang', (string) $clarification?->content);
+        $this->assertStringNotContainsString('Institut Teknologi Nasional kena', (string) $clarification?->content);
         $this->assertDatabaseMissing('delivery_quotes', [
             'whatsapp_webhook_event_id' => $landmarkEvent->id,
         ]);
@@ -945,7 +947,7 @@ class WhatsAppWebhookTest extends TestCase
         $confirmationEvent = $this->createEvent('wamid.delivery-location-confirmed', 'message', [
             'phone' => '+6281234567890',
             'contact_name' => 'Pelanggan',
-            'body' => 'Ya, benar',
+            'body' => 'Ya, Malang',
             'message_type' => 'text',
             'message' => ['id' => 'wamid.delivery-location-confirmed', 'type' => 'text'],
         ]);
@@ -954,11 +956,12 @@ class WhatsAppWebhookTest extends TestCase
         $confirmedQuote = DeliveryQuote::where('whatsapp_webhook_event_id', $confirmationEvent->id)
             ->firstOrFail();
         $this->assertSame('Malang', $confirmedQuote->service_area);
+        $this->assertSame('Institut Teknologi Nasional', $confirmedQuote->destination_name);
         Http::assertSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
             && $request['to'] === '6281234567891'
             && str_contains((string) $request['text']['body'], 'FGDQ-'.$confirmedQuote->id)
-            && str_contains((string) $request['text']['body'], 'Sego Sambel Cak Uut')
+            && str_contains((string) $request['text']['body'], 'Institut Teknologi Nasional')
         );
     }
 

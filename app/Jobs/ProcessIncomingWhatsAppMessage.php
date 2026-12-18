@@ -630,9 +630,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         ];
         $conversation->forceFill(['context_data' => $contextData])->save();
 
-        $reply = $candidateArea !== null
-            ? "Untuk memastikan, {$destination} yang Anda maksud berada di {$candidateArea}? Balas \"Ya\" jika benar, atau sebutkan kota yang tepat."
-            : "Untuk memastikan tujuan ongkir, {$destination} berada di kota atau kecamatan mana? Setelah lokasinya jelas, saya akan menanyakannya kepada mitra.";
+        $reply = $this->deliveryLocationClarification($event, $destination, $candidateArea);
         $responseMessage = $this->createAiReply($event, $conversation, $reply);
         $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
         $conversation->forceFill(['last_message_at' => now()])->save();
@@ -710,7 +708,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         $responseMessage = $this->createAiReply(
             $event,
             $conversation,
-            "Baik. Kota atau kecamatan yang benar untuk {$destination} di mana?"
+            $this->deliveryLocationClarification($event, $destination, null)
         );
         $this->sendTextReply($event, $responseMessage, $customer->whatsapp_number, $cloudApi);
         $conversation->forceFill(['last_message_at' => now()])->save();
@@ -798,7 +796,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
     private function deliveryDestinationName(string $body): string
     {
         if (preg_match(
-            '/\b(?:ke|di)\s+(?:daerah|area|lokasi)?\s*(.+?)(?=\s+(?:apakah|berapa|tarif|ongkir|ongkos|biaya|ya)\b|[,.!?]|$)/iu',
+            '/\b(?:ke|di)\s+(?:daerah|area|lokasi)?\s*(.+?)(?=\s+(?:apakah|berapa|tarif|ongkir|ongkos|biaya|kena|ya|sih|dong)\b|[,.!?]|$)/iu',
             $body,
             $matches
         )) {
@@ -809,7 +807,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         }
 
         if (preg_match(
-            '/\b(?:ongkir|ongkos\s+kirim|biaya\s+(?:kirim|pengiriman)|kirim|antar|pengiriman)\s+(?:(?:ke|di)\s+)?(.+?)(?=\s+(?:apakah|berapa|tarif|ongkir|ongkos|biaya|ya|bisa)\b|[,.!?]|$)/iu',
+            '/\b(?:ongkir|ongkos\s+kirim|biaya\s+(?:kirim|pengiriman)|kirim|antar|pengiriman)\s+(?:(?:ke|di)\s+)?(.+?)(?=\s+(?:apakah|berapa|tarif|ongkir|ongkos|biaya|kena|ya|bisa|sih|dong)\b|[,.!?]|$)/iu',
             $body,
             $matches
         )) {
@@ -820,6 +818,30 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         }
 
         return 'lokasi yang Anda maksud';
+    }
+
+    private function deliveryLocationClarification(
+        WhatsAppWebhookEvent $event,
+        string $destination,
+        ?string $candidateArea
+    ): string {
+        if ($candidateArea !== null) {
+            $replies = [
+                "Agar saya tidak salah menanyakan ongkir, apakah {$destination} yang dimaksud berada di {$candidateArea}? Jika berbeda, sebutkan kota atau kecamatan yang benar.",
+                "Saya menemukan {$destination} di {$candidateArea}. Apakah itu tujuan yang Anda maksud? Kalau bukan, beri tahu kota atau kecamatannya.",
+                "Boleh konfirmasi, {$destination} berada di {$candidateArea}, ya? Jika lokasinya berbeda, mohon sebutkan kota atau kecamatan yang tepat.",
+            ];
+        } else {
+            $replies = [
+                'Supaya saya bisa menanyakan ongkir ke mitra, boleh sebutkan kota atau kecamatan tujuan pengirimannya?',
+                'Pengiriman ini ditujukan ke kota atau kecamatan mana? Saya perlu memastikan lokasinya sebelum meminta estimasi ke mitra.',
+                'Boleh informasikan kota atau kecamatan tujuan? Setelah lokasinya jelas, saya bisa menanyakan ongkir kepada mitra.',
+            ];
+        }
+
+        $variant = (int) hexdec(substr(hash('sha256', $event->wamid), 0, 7)) % count($replies);
+
+        return $replies[$variant];
     }
 
     private function isExplicitDealConfirmation(string $body): bool
@@ -2173,12 +2195,29 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
         if ($hasDistinctResolvedPlace) {
             $destinationName = $quote->destination_name ?: $quote->service_area;
             $formattedFee = number_format($fee, 0, ',', '.');
-            $reply = sprintf(
-                'Kami menemukan tujuan "%s" di %s. Berdasarkan informasi mitra, estimasi ongkos kirimnya Rp %s. Apakah lokasi tersebut yang Anda maksud? Ini estimasi dan belum menjadi konfirmasi pesanan.',
-                $destinationName,
-                $quote->service_area,
-                $formattedFee
-            )."\nSumber lokasi: © OpenStreetMap contributors (https://www.openstreetmap.org/copyright).";
+            $replyOptions = [
+                sprintf(
+                    'Mitra memperkirakan ongkir ke %s di %s sebesar Rp %s. Apakah lokasi itu yang Anda maksud? Nilai ini masih estimasi, belum konfirmasi pesanan.',
+                    $destinationName,
+                    $quote->service_area,
+                    $formattedFee
+                ),
+                sprintf(
+                    'Untuk %s di %s, estimasi biaya kirim dari mitra adalah Rp %s. Apakah benar lokasi tersebut? Ini belum menjadi konfirmasi pesanan.',
+                    $destinationName,
+                    $quote->service_area,
+                    $formattedFee
+                ),
+                sprintf(
+                    'Informasi mitra: ongkos kirim ke %s, %s diperkirakan Rp %s. Apakah tujuan ini sudah tepat? Estimasi ini belum mengonfirmasi pesanan.',
+                    $destinationName,
+                    $quote->service_area,
+                    $formattedFee
+                ),
+            ];
+            $reply = $replyOptions[
+                (int) hexdec(substr(hash('sha256', $event->wamid), 0, 7)) % count($replyOptions)
+            ]."\nSumber lokasi: © OpenStreetMap contributors (https://www.openstreetmap.org/copyright).";
 
             $contextData = $quote->conversation->context_data ?? [];
             $contextData['pending_delivery_quote_confirmation'] = [
@@ -2191,11 +2230,27 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             ];
             $quote->conversation->forceFill(['context_data' => $contextData])->save();
         } else {
-            $reply = sprintf(
-                'Estimasi ongkos kirim ke %s adalah Rp %s berdasarkan informasi mitra. Ini merupakan estimasi dan belum menjadi konfirmasi pesanan. Kami akan membantu memeriksa detail pesanan sebelum melanjutkannya.',
-                $quote->service_area,
-                number_format($fee, 0, ',', '.')
-            );
+            $formattedFee = number_format($fee, 0, ',', '.');
+            $replyOptions = [
+                sprintf(
+                    'Berdasarkan informasi mitra, estimasi ongkos kirim ke %s adalah Rp %s. Nilai ini masih perkiraan dan belum menjadi konfirmasi pesanan.',
+                    $quote->service_area,
+                    $formattedFee
+                ),
+                sprintf(
+                    'Mitra menyampaikan biaya pengiriman ke %s diperkirakan Rp %s. Kami akan memeriksa detail pesanan sebelum melanjutkan.',
+                    $quote->service_area,
+                    $formattedFee
+                ),
+                sprintf(
+                    'Untuk tujuan %s, ongkir dari mitra diperkirakan sebesar Rp %s. Ini masih estimasi; detail pesanan akan kami pastikan sebelum diproses.',
+                    $quote->service_area,
+                    $formattedFee
+                ),
+            ];
+            $reply = $replyOptions[
+                (int) hexdec(substr(hash('sha256', $event->wamid), 0, 7)) % count($replyOptions)
+            ];
             if (is_string($quote->location_source_url) && $quote->location_source_url !== '') {
                 $reply .= "\nSumber lokasi: © OpenStreetMap contributors (https://www.openstreetmap.org/copyright).";
             }
