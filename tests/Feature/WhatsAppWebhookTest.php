@@ -49,6 +49,15 @@ class WhatsAppWebhookTest extends TestCase
             'services.whatsapp.api_version' => 'v27.0',
             'services.whatsapp.review_number' => '+628158842097',
             'services.whatsapp.admin_phone' => '+6281234567899',
+            'services.whatsapp.stock_check_template.enabled' => true,
+            'services.whatsapp.stock_check_template.name' => 'cek_stok_produk_mitra',
+            'services.whatsapp.stock_check_template.language' => 'id',
+            'services.whatsapp.admin_escalation_template.enabled' => true,
+            'services.whatsapp.admin_escalation_template.name' => 'eskalasi_pertanyaan_admin',
+            'services.whatsapp.admin_escalation_template.language' => 'id',
+            'services.whatsapp.customer_reply_template.enabled' => true,
+            'services.whatsapp.customer_reply_template.name' => 'info_balasan_floragate',
+            'services.whatsapp.customer_reply_template.language' => 'id',
             'services.gemini.api_key' => 'gemini-api-key-test',
             'services.gemini.model' => 'gemini-2.5-flash',
             'services.openstreetmap.nominatim_url' => 'https://nominatim.test/search',
@@ -197,6 +206,47 @@ class WhatsAppWebhookTest extends TestCase
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
             && $request['to'] === '6281234567890'
             && $request['type'] === 'text'
+        );
+    }
+
+    public function test_delayed_customer_jobs_are_skipped_while_conversation_waits_for_partner_or_admin(): void
+    {
+        $this->fakeGraphApi();
+        foreach (['waiting_partner', 'waiting_admin'] as $index => $status) {
+            $phone = '+62812345678'.(90 + $index);
+            $customer = Customer::create([
+                'name' => 'Pelanggan',
+                'whatsapp_number' => $phone,
+                'is_active' => true,
+            ]);
+            $conversation = $customer->conversations()->create([
+                'status' => $status,
+                'ai_enabled' => true,
+            ]);
+            $event = $this->createEvent('wamid.delayed-'.$status, 'message', [
+                'phone' => $phone,
+                'contact_name' => 'Pelanggan',
+                'body' => 'Tolong jelaskan layanan yang tersedia.',
+                'message_type' => 'text',
+                'message' => ['id' => 'wamid.delayed-'.$status, 'type' => 'text'],
+            ]);
+
+            $this->runJob($event);
+
+            $this->assertSame('processed', $event->fresh()->status);
+            $this->assertSame($status, $conversation->fresh()->status->value);
+            $this->assertDatabaseHas('messages', [
+                'whatsapp_message_id' => 'wamid.delayed-'.$status,
+                'sender_type' => 'customer',
+            ]);
+            $this->assertDatabaseMissing('messages', [
+                'conversation_id' => $conversation->id,
+                'sender_type' => 'ai',
+            ]);
+        }
+
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
         );
     }
 

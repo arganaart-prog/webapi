@@ -277,11 +277,18 @@ WHATSAPP_APP_SECRET=
 WHATSAPP_VERIFY_TOKEN=
 WHATSAPP_API_VERSION=v27.0
 WHATSAPP_REVIEW_NUMBER=
-WA_ADMIN_PHONE=628xxxxxxxxxx
-WA_TEMPLATE_DELIVERY_QUOTE=cek_ongkir_mitra
-WA_TEMPLATE_STOCK_CHECK=cek_stok_produk_mitra
-WA_TEMPLATE_ADMIN_ESCALATION=eskalasi_pertanyaan_admin
-WA_TEMPLATE_CUSTOMER_REPLY=info_balasan_floragate
+WHATSAPP_DELIVERY_QUOTE_TEMPLATE_ENABLED=true
+WHATSAPP_DELIVERY_QUOTE_TEMPLATE_NAME=cek_ongkir_mitra
+WHATSAPP_DELIVERY_QUOTE_TEMPLATE_LANGUAGE=id
+WHATSAPP_STOCK_CHECK_TEMPLATE_ENABLED=true
+WHATSAPP_STOCK_CHECK_TEMPLATE_NAME=cek_stok_produk_mitra
+WHATSAPP_STOCK_CHECK_TEMPLATE_LANGUAGE=id
+WHATSAPP_ADMIN_ESCALATION_TEMPLATE_ENABLED=true
+WHATSAPP_ADMIN_ESCALATION_TEMPLATE_NAME=eskalasi_pertanyaan_admin
+WHATSAPP_ADMIN_ESCALATION_TEMPLATE_LANGUAGE=id
+WHATSAPP_CUSTOMER_REPLY_TEMPLATE_ENABLED=true
+WHATSAPP_CUSTOMER_REPLY_TEMPLATE_NAME=info_balasan_floragate
+WHATSAPP_CUSTOMER_REPLY_TEMPLATE_LANGUAGE=id
 
 # Queue
 QUEUE_CONNECTION=database
@@ -290,11 +297,16 @@ DB_QUEUE_RETRY_AFTER=210
 
 Stock checks are sent to consenting active partners with the product's public
 HTTPS catalog image and no product code. When the partner or admin has no open
-24-hour WhatsApp service window, the corresponding approved template is used.
+24-hour WhatsApp service window, the corresponding enabled, approved template
+is used; configure the matching `WHATSAPP_*_TEMPLATE_ENABLED` value as `true`.
 The admin escalation template body uses customer name, customer phone, and
 question/summary parameters. Admin replies sent to the official WhatsApp
 business number should include the supplied `FGADM-{conversation_id}` reference;
 that resumes the waiting conversation and relays the reply to its customer.
+Admin escalation is sent to `WHATSAPP_ADMIN_PHONE` when set, otherwise to
+`WHATSAPP_REVIEW_NUMBER`. Delayed customer jobs check the current conversation
+status when they run and are marked processed without an AI reply while the
+conversation is `waiting_partner` or `waiting_admin`.
 
 ## META WHATSAPP WEBHOOK
 

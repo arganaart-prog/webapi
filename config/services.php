@@ -42,19 +42,28 @@ return [
         'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID'),
         'api_version' => env('WHATSAPP_API_VERSION', 'v27.0'),
         'review_number' => env('WHATSAPP_REVIEW_NUMBER'),
-        'admin_phone' => env('WA_ADMIN_PHONE'),
-        'stock_check_template_name' => env('WA_TEMPLATE_STOCK_CHECK', 'cek_stok_produk_mitra'),
-        'admin_escalation_template_name' => env('WA_TEMPLATE_ADMIN_ESCALATION', 'eskalasi_pertanyaan_admin'),
-        'customer_reply_template_name' => env('WA_TEMPLATE_CUSTOMER_REPLY', 'info_balasan_floragate'),
+        'admin_phone' => env('WHATSAPP_ADMIN_PHONE', env('WHATSAPP_REVIEW_NUMBER')),
+        'stock_check_template' => [
+            'enabled' => filter_var(env('WHATSAPP_STOCK_CHECK_TEMPLATE_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
+            'name' => env('WHATSAPP_STOCK_CHECK_TEMPLATE_NAME', 'cek_stok_produk_mitra'),
+            'language' => env('WHATSAPP_STOCK_CHECK_TEMPLATE_LANGUAGE', 'id'),
+        ],
+        'admin_escalation_template' => [
+            'enabled' => filter_var(env('WHATSAPP_ADMIN_ESCALATION_TEMPLATE_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
+            'name' => env('WHATSAPP_ADMIN_ESCALATION_TEMPLATE_NAME', 'eskalasi_pertanyaan_admin'),
+            'language' => env('WHATSAPP_ADMIN_ESCALATION_TEMPLATE_LANGUAGE', 'id'),
+        ],
+        'customer_reply_template' => [
+            'enabled' => filter_var(env('WHATSAPP_CUSTOMER_REPLY_TEMPLATE_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
+            'name' => env('WHATSAPP_CUSTOMER_REPLY_TEMPLATE_NAME', 'info_balasan_floragate'),
+            'language' => env('WHATSAPP_CUSTOMER_REPLY_TEMPLATE_LANGUAGE', 'id'),
+        ],
         'delivery_quote_template' => [
             'enabled' => filter_var(
                 env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_ENABLED', false),
                 FILTER_VALIDATE_BOOLEAN
             ),
-            'name' => env(
-                'WA_TEMPLATE_DELIVERY_QUOTE',
-                env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_NAME', 'cek_ongkir_mitra')
-            ),
+            'name' => env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_NAME', 'cek_ongkir_mitra'),
             'language' => env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_LANGUAGE', 'id'),
         ],
         'first_bot_response_delay_seconds' => (int) env('WHATSAPP_FIRST_BOT_RESPONSE_DELAY_SECONDS', 90),

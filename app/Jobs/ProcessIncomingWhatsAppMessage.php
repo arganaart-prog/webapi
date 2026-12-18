@@ -1972,8 +1972,8 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             ? $cloudApi->sendText($recipient, (string) $message->content)
             : $cloudApi->sendTemplate(
                 $recipient,
-                (string) config('services.whatsapp.customer_reply_template_name', 'info_balasan_floragate'),
-                'id',
+                $this->enabledTemplateName('customer_reply_template'),
+                $this->enabledTemplateLanguage('customer_reply_template'),
                 [(string) $message->content]
             );
         $message->forceFill([
@@ -1996,7 +1996,7 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             (string) config('services.whatsapp.admin_phone', '')
         );
         if ($adminPhone === null) {
-            throw new \RuntimeException('WA_ADMIN_PHONE must be configured for WhatsApp escalations.');
+            throw new \RuntimeException('WHATSAPP_REVIEW_NUMBER or WHATSAPP_ADMIN_PHONE must be configured for WhatsApp escalations.');
         }
         if ($this->findPartnerByPhone($adminPhone, app(WhatsAppPhoneNumber::class)) !== null) {
             throw new \RuntimeException('WA_ADMIN_PHONE must not be a registered partner number.');
@@ -2018,8 +2018,8 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
                 )
                 : $cloudApi->sendTemplate(
                     $adminPhone,
-                    (string) config('services.whatsapp.admin_escalation_template_name', 'eskalasi_pertanyaan_admin'),
-                    'id',
+                    $this->enabledTemplateName('admin_escalation_template'),
+                    $this->enabledTemplateLanguage('admin_escalation_template'),
                     [$customerName, $customer->whatsapp_number, $summary]
                 );
 
@@ -2064,6 +2064,20 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             ->where('payload->phone', $partnerPhone)
             ->where('created_at', '>', now()->subHours(24))
             ->exists();
+    }
+
+    private function enabledTemplateName(string $templateConfig): string
+    {
+        if (!(bool) config("services.whatsapp.{$templateConfig}.enabled", false)) {
+            throw new \RuntimeException("WhatsApp template {$templateConfig} is required outside the 24-hour service window but is disabled.");
+        }
+
+        return (string) config("services.whatsapp.{$templateConfig}.name");
+    }
+
+    private function enabledTemplateLanguage(string $templateConfig): string
+    {
+        return (string) config("services.whatsapp.{$templateConfig}.language", 'id');
     }
 
     private function isPublicHttpsUrl(?string $url): bool
@@ -2368,8 +2382,8 @@ class ProcessIncomingWhatsAppMessage implements ShouldQueue, ShouldBeUnique
             } else {
                 $outboundMessageId = $cloudApi->sendImageTemplate(
                     $partner->whatsapp_number,
-                    (string) config('services.whatsapp.stock_check_template_name', 'cek_stok_produk_mitra'),
-                    'id',
+                    $this->enabledTemplateName('stock_check_template'),
+                    $this->enabledTemplateLanguage('stock_check_template'),
                     [$product->name],
                     $imageUrl
                 );
