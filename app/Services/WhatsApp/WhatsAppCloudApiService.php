@@ -30,6 +30,42 @@ class WhatsAppCloudApiService
         string $language,
         array $bodyParameters
     ): string {
+        return $this->sendTemplateMessage($recipient, $templateName, $language, $bodyParameters);
+    }
+
+    /**
+     * @param array<int, string> $bodyParameters
+     */
+    public function sendImageTemplate(
+        string $recipient,
+        string $templateName,
+        string $language,
+        array $bodyParameters,
+        string $headerImageUrl
+    ): string {
+        if (!$this->isHttpsUrl($headerImageUrl)) {
+            throw new \InvalidArgumentException('WhatsApp template header image must use a public HTTPS URL.');
+        }
+
+        return $this->sendTemplateMessage(
+            $recipient,
+            $templateName,
+            $language,
+            $bodyParameters,
+            $headerImageUrl
+        );
+    }
+
+    /**
+     * @param array<int, string> $bodyParameters
+     */
+    private function sendTemplateMessage(
+        string $recipient,
+        string $templateName,
+        string $language,
+        array $bodyParameters,
+        ?string $headerImageUrl = null
+    ): string {
         if (!preg_match('/^[a-z0-9_]+$/', $templateName) || trim($language) === '' || $bodyParameters === []) {
             throw new \InvalidArgumentException('A valid WhatsApp template name, language, and body parameters are required.');
         }
@@ -46,6 +82,21 @@ class WhatsAppCloudApiService
             ];
         }
 
+        $components = [];
+        if ($headerImageUrl !== null) {
+            $components[] = [
+                'type' => 'header',
+                'parameters' => [[
+                    'type' => 'image',
+                    'image' => ['link' => $headerImageUrl],
+                ]],
+            ];
+        }
+        $components[] = [
+            'type' => 'body',
+            'parameters' => $parameters,
+        ];
+
         return $this->send([
             'messaging_product' => 'whatsapp',
             'to' => app(WhatsAppPhoneNumber::class)->graphRecipient($recipient),
@@ -53,10 +104,7 @@ class WhatsAppCloudApiService
             'template' => [
                 'name' => $templateName,
                 'language' => ['code' => $language],
-                'components' => [[
-                    'type' => 'body',
-                    'parameters' => $parameters,
-                ]],
+                'components' => $components,
             ],
         ]);
     }
@@ -227,5 +275,22 @@ class WhatsAppCloudApiService
                 || $host === 'fbsbx.com'
                 || str_ends_with($host, '.fbcdn.net')
                 || $host === 'fbcdn.net');
+    }
+
+    private function isHttpsUrl(string $url): bool
+    {
+        $parts = parse_url($url);
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $isPrivateAddress = filter_var($host, FILTER_VALIDATE_IP) !== false
+            && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+
+        return is_array($parts)
+            && ($parts['scheme'] ?? null) === 'https'
+            && isset($parts['host'])
+            && $host !== 'localhost'
+            && !str_ends_with($host, '.localhost')
+            && !str_ends_with($host, '.local')
+            && !$isPrivateAddress
+            && filter_var($url, FILTER_VALIDATE_URL) !== false;
     }
 }

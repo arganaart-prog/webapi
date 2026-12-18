@@ -42,12 +42,19 @@ return [
         'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID'),
         'api_version' => env('WHATSAPP_API_VERSION', 'v27.0'),
         'review_number' => env('WHATSAPP_REVIEW_NUMBER'),
+        'admin_phone' => env('WA_ADMIN_PHONE'),
+        'stock_check_template_name' => env('WA_TEMPLATE_STOCK_CHECK', 'cek_stok_produk_mitra'),
+        'admin_escalation_template_name' => env('WA_TEMPLATE_ADMIN_ESCALATION', 'eskalasi_pertanyaan_admin'),
+        'customer_reply_template_name' => env('WA_TEMPLATE_CUSTOMER_REPLY', 'info_balasan_floragate'),
         'delivery_quote_template' => [
             'enabled' => filter_var(
                 env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_ENABLED', false),
                 FILTER_VALIDATE_BOOLEAN
             ),
-            'name' => env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_NAME', 'cek_ongkir_mitra'),
+            'name' => env(
+                'WA_TEMPLATE_DELIVERY_QUOTE',
+                env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_NAME', 'cek_ongkir_mitra')
+            ),
             'language' => env('WHATSAPP_DELIVERY_QUOTE_TEMPLATE_LANGUAGE', 'id'),
         ],
         'first_bot_response_delay_seconds' => (int) env('WHATSAPP_FIRST_BOT_RESPONSE_DELAY_SECONDS', 90),

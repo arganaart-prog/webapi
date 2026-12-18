@@ -48,6 +48,7 @@ class WhatsAppWebhookTest extends TestCase
             'services.whatsapp.phone_number_id' => 'phone-number-id-test',
             'services.whatsapp.api_version' => 'v27.0',
             'services.whatsapp.review_number' => '+628158842097',
+            'services.whatsapp.admin_phone' => '+6281234567899',
             'services.gemini.api_key' => 'gemini-api-key-test',
             'services.gemini.model' => 'gemini-2.5-flash',
             'services.openstreetmap.nominatim_url' => 'https://nominatim.test/search',
@@ -140,6 +141,15 @@ class WhatsAppWebhookTest extends TestCase
 
     public function test_admin_echo_is_saved_and_pauses_bot_for_two_minutes(): void
     {
+        $customer = Customer::create([
+            'name' => 'Pelanggan',
+            'whatsapp_number' => '+6281234567890',
+            'is_active' => true,
+        ]);
+        $conversation = $customer->conversations()->create([
+            'status' => 'waiting_admin',
+            'ai_enabled' => true,
+        ]);
         $event = $this->createEvent('wamid.echo-1', 'smb_message_echoes', [
             'phone' => '+6281234567890',
             'contact_name' => 'Pelanggan',
@@ -157,6 +167,7 @@ class WhatsAppWebhookTest extends TestCase
             'sender_type' => 'admin',
             'content' => 'Saya sedang membantu pelanggan ini.',
         ]);
+        $this->assertSame('active', $conversation->fresh()->status->value);
         $this->assertSame('processed', $event->fresh()->status);
     }
 
@@ -210,8 +221,143 @@ class WhatsAppWebhookTest extends TestCase
         );
     }
 
+    public function test_unknown_question_escalates_once_holds_followups_and_admin_reply_resumes_conversation(): void
+    {
+        $this->fakeGraphApi();
+        $event = $this->createEvent('wamid.admin-escalation-1', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Dewi',
+            'body' => 'Bisakah Anda menjelaskan cara kerja panel surya untuk rumah?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.admin-escalation-1', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $conversation = Conversation::firstOrFail();
+        $this->assertSame('waiting_admin', $conversation->status->value);
+        $this->assertSame('processed', $event->fresh()->status);
+        $this->assertNotNull($event->fresh()->admin_escalation_sent_at);
+        $this->assertNull($event->fresh()->response_message_id);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567899'
+            && $request['type'] === 'template'
+            && $request['template']['name'] === 'eskalasi_pertanyaan_admin'
+            && $request['template']['language']['code'] === 'id'
+            && array_column($request['template']['components'][0]['parameters'], 'text') === [
+                'Dewi',
+                '+6281234567890',
+                "Bisakah Anda menjelaskan cara kerja panel surya untuk rumah?\n\nReferensi percakapan: FGADM-{$conversation->id}",
+            ]
+        );
+        $event->forceFill(['status' => 'queued'])->save();
+        $conversation->forceFill(['status' => 'active'])->save();
+        $this->runJob($event);
+        $this->assertSame(1, Http::recorded(
+            fn (ClientRequest $request): bool =>
+                $request['to'] === '6281234567899'
+                && $request['type'] === 'template'
+                && $request['template']['name'] === 'eskalasi_pertanyaan_admin'
+        )->count());
+
+        $followup = $this->createEvent('wamid.admin-escalation-followup', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Dewi',
+            'body' => 'Ada kabar?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.admin-escalation-followup', 'type' => 'text'],
+        ]);
+        $this->runJob($followup);
+        $this->assertDatabaseHas('messages', [
+            'whatsapp_message_id' => 'wamid.admin-escalation-followup',
+            'sender_type' => 'customer',
+        ]);
+        Http::assertNotSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567890'
+            && str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+        );
+
+        $adminReply = $this->createEvent('wamid.admin-reply-1', 'message', [
+            'phone' => '+6281234567899',
+            'contact_name' => 'Admin Floragate',
+            'body' => "FGADM-{$conversation->id} Tim kami siap membantu dan akan menghubungi Anda.",
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.admin-reply-1', 'type' => 'text'],
+        ]);
+        $this->runJob($adminReply);
+
+        $this->assertSame('active', $conversation->fresh()->status->value);
+        $this->assertDatabaseHas('messages', [
+            'whatsapp_message_id' => 'wamid.admin-reply-1',
+            'sender_type' => 'admin',
+        ]);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567890'
+            && $request['type'] === 'text'
+            && $request['text']['body'] === 'Tim kami siap membantu dan akan menghubungi Anda.'
+        );
+
+        $secondQuestion = $this->createEvent('wamid.admin-escalation-2', 'message', [
+            'phone' => '+6281234567888',
+            'contact_name' => null,
+            'body' => 'Can you help me choose a laptop?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.admin-escalation-2', 'type' => 'text'],
+        ]);
+        $this->runJob($secondQuestion);
+        $this->assertSame(
+            'waiting_admin',
+            Customer::where('whatsapp_number', '+6281234567888')->firstOrFail()
+                ->conversations()->latest('id')->firstOrFail()->status->value
+        );
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567899'
+            && $request['type'] === 'text'
+            && str_contains((string) $request['text']['body'], 'Nama pelanggan: Pelanggan Baru')
+            && str_contains((string) $request['text']['body'], 'Can you help me choose a laptop?')
+        );
+    }
+
+    public function test_unmatched_stock_product_is_escalated_without_an_ai_customer_reply(): void
+    {
+        $this->fakeGraphApi();
+        $event = $this->createEvent('wamid.stock-not-found', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Apakah stok FG-NONCATALOG-404 tersedia?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.stock-not-found', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $conversation = Conversation::firstOrFail();
+        $this->assertSame('waiting_admin', $conversation->status->value);
+        $this->assertSame('processed', $event->fresh()->status);
+        $this->assertDatabaseMissing('messages', [
+            'conversation_id' => $conversation->id,
+            'sender_type' => 'ai',
+        ]);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567899'
+            && $request['type'] === 'template'
+            && $request['template']['name'] === 'eskalasi_pertanyaan_admin'
+            && str_contains(
+                (string) $request['template']['components'][0]['parameters'][2]['text'],
+                'FG-NONCATALOG-404'
+            )
+        );
+    }
+
     public function test_stock_inquiry_creates_requests_only_for_consenting_active_offers_and_parses_reply(): void
     {
+        config([
+            'app.url' => 'https://floragate.test',
+            'filesystems.disks.public.url' => 'https://floragate.test/storage',
+        ]);
+        Storage::fake('public');
+        config(['filesystems.disks.public.url' => 'https://floragate.test/storage']);
+        Storage::disk('public')->put('catalog/bunga-papan.jpg', $this->makeJpeg());
         $this->fakeGraphApi();
         $category = Category::factory()->create(['name' => 'Bunga Papan']);
         $product = Product::factory()->for($category)->create([
@@ -221,6 +367,15 @@ class WhatsAppWebhookTest extends TestCase
         ]);
         $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
         $this->createPublishedPartnerOffer($product, '+6281234567892', false, 'Partner Tanpa Izin');
+        ProductImage::create([
+            'product_id' => $product->id,
+            'image_path' => 'catalog/bunga-papan.jpg',
+            'disk' => 'public',
+            'image_type' => 'catalog',
+            'is_primary' => true,
+            'is_current' => true,
+        ]);
+        $this->assertTrue(Storage::disk('public')->exists('catalog/bunga-papan.jpg'));
 
         $event = $this->createEvent('wamid.stock-1', 'message', [
             'phone' => '+6281234567890',
@@ -234,6 +389,7 @@ class WhatsAppWebhookTest extends TestCase
         $stockRequest = StockRequest::firstOrFail();
         $this->assertSame($partner->id, $stockRequest->partner_id);
         $this->assertSame('sent_to_partner', $stockRequest->status->value);
+        $this->assertSame('waiting_partner', $stockRequest->conversation->fresh()->status->value);
         $this->assertDatabaseCount('stock_requests', 1);
         Http::assertNotSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
@@ -243,11 +399,18 @@ class WhatsAppWebhookTest extends TestCase
             'conversation_id' => $stockRequest->conversation_id,
             'sender_type' => 'ai',
         ]);
+        $customerMessage = Message::where('whatsapp_message_id', 'wamid.stock-1')->firstOrFail();
+        $customerMessage->forceFill([
+            'created_at' => now()->subHours(25),
+            'updated_at' => now()->subHours(25),
+        ])->save();
+        $customerMessage->refresh();
+        $this->assertTrue($customerMessage->created_at->lt(now()->subHours(24)));
 
         $partnerEvent = $this->createEvent('wamid.partner-1', 'message', [
             'phone' => $partner->whatsapp_number,
             'contact_name' => $partner->business_name,
-            'body' => 'FGSR-'.$stockRequest->id.' tidak tersedia',
+            'body' => 'Bunga Papan Wedding tidak tersedia, bunga merah belum ada; boleh diganti warna putih.',
             'message_type' => 'text',
             'message' => ['id' => 'wamid.partner-1', 'type' => 'text'],
         ]);
@@ -266,20 +429,118 @@ class WhatsAppWebhookTest extends TestCase
         $this->assertSame('sent', $customerReply->delivery_status->value);
         $this->assertStringContainsString('Bunga Papan Wedding', $customerReply->content);
         $this->assertStringContainsString('tidak tersedia', $customerReply->content);
+        $this->assertStringContainsString('bunga merah belum ada', $customerReply->content);
+        $this->assertSame('active', $stockRequest->conversation->fresh()->status->value);
         Http::assertSent(fn (ClientRequest $request): bool =>
             $request['to'] === '6281234567891'
-            && str_contains((string) $request['text']['body'], 'FGSR-'.$stockRequest->id)
+            && $request['type'] === 'template'
+            && $request['template']['name'] === 'cek_stok_produk_mitra'
+            && $request['template']['language']['code'] === 'id'
+            && $request['template']['components'][0]['type'] === 'header'
+            && $request['template']['components'][0]['parameters'][0]['image']['link'] === 'https://floragate.test/storage/catalog/bunga-papan.jpg'
+            && $request['template']['components'][1]['type'] === 'body'
+            && $request['template']['components'][1]['parameters'][0]['text'] === 'Bunga Papan Wedding'
+            && !str_contains(json_encode($request->data()), 'FG-BP-001')
         );
         Http::assertSent(fn (ClientRequest $request): bool =>
             $request['to'] === '6281234567890'
-            && str_contains((string) $request['text']['body'], 'Bunga Papan Wedding')
-            && str_contains((string) $request['text']['body'], 'tidak tersedia')
+            && $request['type'] === 'template'
+            && $request['template']['name'] === 'info_balasan_floragate'
+            && str_contains(
+                (string) $request['template']['components'][0]['parameters'][0]['text'],
+                'tidak tersedia'
+            )
         );
     }
 
-    public function test_stock_inquiry_without_area_does_not_send_a_temporary_customer_reply(): void
+    public function test_partner_stock_check_uses_image_caption_within_open_service_window(): void
     {
+        config([
+            'app.url' => 'https://floragate.test',
+            'filesystems.disks.public.url' => 'https://floragate.test/storage',
+        ]);
+        Storage::fake('public');
+        config(['filesystems.disks.public.url' => 'https://floragate.test/storage']);
+        Storage::disk('public')->put('catalog/bunga-papan-open.jpg', $this->makeJpeg());
         $this->fakeGraphApi();
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-OPEN',
+            'name' => 'Bunga Papan Wedding',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+        ProductImage::create([
+            'product_id' => $product->id,
+            'image_path' => 'catalog/bunga-papan-open.jpg',
+            'disk' => 'public',
+            'image_type' => 'catalog',
+            'is_primary' => true,
+            'is_current' => true,
+        ]);
+        $this->assertTrue(Storage::disk('public')->exists('catalog/bunga-papan-open.jpg'));
+        $this->assertSame(
+            1,
+            count(app(ProductSearchService::class)->searchForAI(['product_name' => 'Bunga Papan Wedding']))
+        );
+        $customer = Customer::create([
+            'name' => 'Pelanggan',
+            'whatsapp_number' => '+6281234567890',
+            'is_active' => true,
+        ]);
+        $conversation = $customer->conversations()->create([
+            'status' => 'active',
+            'ai_enabled' => true,
+        ]);
+        $this->createEvent('wamid.partner-window-open', 'message', [
+            'phone' => $partner->whatsapp_number,
+            'contact_name' => $partner->business_name,
+            'body' => 'Siap menerima pertanyaan.',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.partner-window-open', 'type' => 'text'],
+        ]);
+        $event = $this->createEvent('wamid.stock-open-window', 'message', [
+            'phone' => '+6281234567890',
+            'contact_name' => 'Pelanggan',
+            'body' => 'Stok Bunga Papan Wedding ada?',
+            'message_type' => 'text',
+            'message' => ['id' => 'wamid.stock-open-window', 'type' => 'text'],
+        ]);
+
+        $this->runJob($event);
+
+        $this->assertSame('waiting_partner', $conversation->fresh()->status->value);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567891'
+            && $request['type'] === 'image'
+            && $request['image']['link'] === 'https://floragate.test/storage/catalog/bunga-papan-open.jpg'
+            && str_contains((string) $request['image']['caption'], 'Bunga Papan Wedding')
+            && str_contains((string) $request['image']['caption'], 'silakan langsung sertakan di balasan ya')
+            && !str_contains((string) $request['image']['caption'], 'FG-BP-OPEN')
+        );
+    }
+
+    public function test_stock_inquiry_without_area_still_checks_catalog_product_with_partner(): void
+    {
+        config([
+            'app.url' => 'https://floragate.test',
+            'filesystems.disks.public.url' => 'https://floragate.test/storage',
+        ]);
+        Storage::fake('public');
+        config(['filesystems.disks.public.url' => 'https://floragate.test/storage']);
+        Storage::disk('public')->put('catalog/bunga-papan.jpg', $this->makeJpeg());
+        $this->fakeGraphApi();
+        $product = Product::factory()->for(Category::factory())->create([
+            'code' => 'FG-BP-001',
+            'name' => 'Bunga Papan Wedding',
+        ]);
+        $partner = $this->createPublishedPartnerOffer($product, '+6281234567891', true);
+        ProductImage::create([
+            'product_id' => $product->id,
+            'image_path' => 'catalog/bunga-papan.jpg',
+            'disk' => 'public',
+            'image_type' => 'catalog',
+            'is_primary' => true,
+            'is_current' => true,
+        ]);
         $event = $this->createEvent('wamid.stock-no-area', 'message', [
             'phone' => '+6281234567890',
             'contact_name' => 'Pelanggan',
@@ -291,8 +552,13 @@ class WhatsAppWebhookTest extends TestCase
         $this->runJob($event);
 
         $this->assertNull($event->fresh()->response_message_id);
-        Http::assertNotSent(fn (ClientRequest $request): bool =>
-            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+        $request = StockRequest::firstOrFail();
+        $this->assertSame($partner->id, $request->partner_id);
+        $this->assertSame('waiting_partner', $request->conversation->fresh()->status->value);
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            $request['to'] === '6281234567891'
+            && $request['type'] === 'template'
+            && $request['template']['name'] === 'cek_stok_produk_mitra'
         );
     }
 
@@ -388,7 +654,7 @@ class WhatsAppWebhookTest extends TestCase
         $this->assertSame($requestCount, Http::recorded()->count());
     }
 
-    public function test_customer_image_below_threshold_is_sent_to_review_number_not_to_a_partner(): void
+    public function test_customer_image_below_threshold_is_escalated_to_admin_not_to_a_partner(): void
     {
         Storage::fake('public');
         Storage::fake('local');
@@ -414,10 +680,12 @@ class WhatsAppWebhookTest extends TestCase
 
         $this->assertSame('processed', $event->fresh()->status);
         $this->assertSame(60, $event->fresh()->visual_match_data['score']);
-        $this->assertNotNull($event->fresh()->visual_review_sent_at);
+        $this->assertNull($event->fresh()->visual_review_sent_at);
+        $this->assertNotNull($event->fresh()->admin_escalation_sent_at);
+        $this->assertSame('waiting_admin', Conversation::firstOrFail()->status->value);
         Http::assertSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
-            && $request['to'] === '628158842097'
+            && $request['to'] === '6281234567899'
             && $request['type'] === 'image'
             && isset($request['image']['id'])
         );
@@ -425,17 +693,22 @@ class WhatsAppWebhookTest extends TestCase
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
             && $request['to'] === '6281234567891'
         );
+        Http::assertSent(fn (ClientRequest $request): bool =>
+            str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
+            && $request['to'] === '6281234567899'
+            && $request['type'] === 'template'
+            && $request['template']['name'] === 'eskalasi_pertanyaan_admin'
+            && count($request['template']['components'][0]['parameters']) === 3
+        );
         Http::assertNotSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
             && $request['to'] === '6281234567890'
             && $request['type'] === 'image'
         );
-        $reviewMessage = Message::findOrFail($event->fresh()->review_message_id);
-        $this->assertTrue($reviewMessage->metadata['internal_visual_review']);
         $this->assertSame($partner->id, PartnerProduct::firstOrFail()->partner_id);
     }
 
-    public function test_registered_partner_cannot_be_used_as_the_internal_image_review_recipient(): void
+    public function test_registered_partner_cannot_be_used_as_the_admin_escalation_recipient(): void
     {
         Storage::fake('public');
         Storage::fake('local');
@@ -443,7 +716,7 @@ class WhatsAppWebhookTest extends TestCase
         Storage::disk('public')->put('offers/showcase-public.jpg', $customerImage);
         $product = Product::factory()->for(Category::factory())->create();
         $partner = $this->createPublishedPartnerOffer($product, '+628158842097', true);
-        config(['services.whatsapp.review_number' => $partner->whatsapp_number]);
+        config(['services.whatsapp.admin_phone' => $partner->whatsapp_number]);
         $this->fakeIncomingImageGraph($customerImage, [
             'offer_id' => PartnerProduct::firstOrFail()->id,
             'color' => 60,
@@ -455,7 +728,7 @@ class WhatsAppWebhookTest extends TestCase
 
         try {
             $this->runJob($event);
-            $this->fail('A registered partner must not receive internal review images.');
+            $this->fail('A registered partner must not receive admin escalation messages.');
         } catch (\RuntimeException $exception) {
             $this->assertStringContainsString('registered partner number', $exception->getMessage());
         }
@@ -463,7 +736,6 @@ class WhatsAppWebhookTest extends TestCase
         Http::assertNotSent(fn (ClientRequest $request): bool =>
             str_contains($request->url(), '/v27.0/phone-number-id-test/messages')
             && $request['to'] === '628158842097'
-            && $request['type'] === 'image'
         );
     }
 

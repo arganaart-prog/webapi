@@ -95,13 +95,16 @@ Floragate AI menggunakan MySQL dengan Laravel Eloquent ORM. Database dirancang u
 - **Key Fields**:
   - `customer_id` - Foreign ke customers
   - `whatsapp_conversation_id` (UNIQUE) - ID percakapan WhatsApp
-  - `status` - Status percakapan (active/paused/completed/escalated/waiting_for_partner)
+  - `status` - Status percakapan (active/paused/completed/escalated/waiting_for_partner/waiting_partner/waiting_admin)
   - `ai_enabled` - AI aktif/tidak untuk percakapan ini
   - `assigned_admin_id` - Admin yang ditugaskan
   - `last_message_at` - Waktu pesan terakhir
   - `context_data` (JSON) - Konteks percakapan
 - **Relations**: `Customer`, `User` (assigned_admin), `Message`, `StockRequest`
   and `DeliveryQuote`
+- `waiting_partner` and `waiting_admin` lock automated customer replies until a
+  partner or admin response is relayed; the older `waiting_for_partner` value is
+  retained for existing records.
 
 ### 9. `messages`
 - **Purpose**: Riwayat pesan dalam percakapan
